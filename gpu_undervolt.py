@@ -1,5 +1,5 @@
 """
-GPU Undervolt / OC v0.10.2 - Radeon Pro 5500M (A2141, Boot Camp, driver project-falcon)
+GPU Undervolt / OC v0.10.3 - Radeon Pro 5500M (A2141, Boot Camp, driver project-falcon)
 
 Edits only power-play-table fields verified from register exports:
   GFX voltage (238/246/254 + linked field 590), power limit (494, 510), GFX max clock (816).
@@ -1412,7 +1412,7 @@ def run_gui():
             self.value, self.on_change = rec, None
             self.hot = self.drag = self._pending = False
             self._photo = self._img = None
-            self._w, self._resizing, self._settle, self._full_pending = 0, False, None, False
+            self._cw, self._resizing, self._settle, self._full_pending = 0, False, None, False
             self.bind("<Configure>", self._on_configure)
             self.bind("<Button-1>", self._press)
             self.bind("<B1-Motion>", self._mouse)
@@ -1438,10 +1438,10 @@ def run_gui():
         def _on_configure(self, e):
             """Zmena velkosti okna: pocas tahania rychle kreslenie (bez supersamplingu), plna kvalita az po
             dotiahnuti. Viac udalosti v jednom cykle sa zluci do jedneho prekreslenia."""
-            if e.width == self._w:
+            if e.width == self._cw:
                 return
-            first = self._w == 0
-            self._w = e.width
+            first = self._cw == 0
+            self._cw = e.width
             if not first:
                 self._resizing = True
                 if self._settle is not None:
@@ -1566,14 +1566,14 @@ def run_gui():
             self.title_key, self.unit, self.color, self.fmt = "", "", color, fmt
             self.vals = deque(maxlen=120)
             self._photo = None
-            self._w, self._resizing, self._settle, self._full_pending = 0, False, None, False
+            self._cw, self._resizing, self._settle, self._full_pending = 0, False, None, False
             self.bind("<Configure>", self._on_configure)
 
         def _on_configure(self, e):
-            if e.width == self._w:
+            if e.width == self._cw:
                 return
-            first = self._w == 0
-            self._w = e.width
+            first = self._cw == 0
+            self._cw = e.width
             if not first:
                 self._resizing = True
                 if self._settle is not None:
