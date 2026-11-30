@@ -1,5 +1,5 @@
 """
-GPU Undervolt / OC v0.10.3 - Radeon Pro 5500M (A2141, Boot Camp, driver project-falcon)
+GPU Undervolt / OC v0.10.4 - Radeon Pro 5500M (A2141, Boot Camp, driver project-falcon)
 
 Edits only power-play-table fields verified from register exports:
   GFX voltage (238/246/254 + linked field 590), power limit (494, 510), GFX max clock (816).
@@ -1304,6 +1304,57 @@ def render_dot(size, color, bg, ring=None, ss=4):
     return im.resize((size, size), Image.LANCZOS)
 
 
+WS_THICKFRAME, WS_MAXIMIZEBOX, GWL_STYLE = 0x00040000, 0x00010000, -16
+
+
+def frame_style(style):
+    """Okno bez tahania okrajov (zmena velkosti v Tk trha), ale s tlacidlom maximalizacie."""
+    return (style & ~WS_THICKFRAME) | WS_MAXIMIZEBOX
+
+
+def fit_size(want, work, scale, title=40):
+    """(sirka, vyska) okna v logickych jednotkach tak, aby sa zmestilo na pracovnu plochu (fyzicke px)."""
+    ww, wh = work[0] / scale, work[1] / scale - title
+    return int(min(want[0], ww)), int(min(want[1], wh))
+
+
+def lock_window_frame(tk_window):
+    """Win32: odoberie WS_THICKFRAME, ponecha WS_MAXIMIZEBOX. True = styl je nastaveny."""
+    if sys.platform != "win32" or DEMO:
+        return False
+    try:
+        u = ctypes.windll.user32
+        hwnd = u.GetParent(tk_window.winfo_id()) or tk_window.winfo_id()
+        get = getattr(u, "GetWindowLongPtrW", u.GetWindowLongW)
+        put = getattr(u, "SetWindowLongPtrW", u.SetWindowLongW)
+        get.restype, get.argtypes = ctypes.c_ssize_t, [ctypes.c_void_p, ctypes.c_int]
+        put.restype, put.argtypes = ctypes.c_ssize_t, [ctypes.c_void_p, ctypes.c_int, ctypes.c_ssize_t]
+        st = get(hwnd, GWL_STYLE)
+        new = frame_style(st)
+        if new != st:
+            put(hwnd, GWL_STYLE, new)
+            u.SetWindowPos(ctypes.c_void_p(hwnd), None, 0, 0, 0, 0, 0x0027)   # NOSIZE|NOMOVE|NOZORDER|FRAMECHANGED
+        return True
+    except Exception as e:  # noqa: BLE001
+        log(f"pevny ram okna: {e}")
+        return False
+
+
+def work_area():
+    """Pracovna plocha monitora (bez panela uloh) vo fyzickych px, alebo None."""
+    if sys.platform != "win32" or DEMO:
+        return None
+    try:
+        class RECT(ctypes.Structure):
+            _fields_ = [("l", ctypes.c_long), ("t", ctypes.c_long), ("r", ctypes.c_long), ("b", ctypes.c_long)]
+        r = RECT()
+        if ctypes.windll.user32.SystemParametersInfoW(0x0030, 0, ctypes.byref(r), 0):   # SPI_GETWORKAREA
+            return r.r - r.l, r.b - r.t
+    except Exception:  # noqa: BLE001
+        pass
+    return None
+
+
 def asset(name):
     """Subor z priecinka assets - pri behu zo zdrojakov aj v zabalenom .exe (PyInstaller --add-data)."""
     return Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parent)) / "assets" / name
@@ -1654,6 +1705,17 @@ def run_gui():
     app.after(300, set_icon)        # customtkinter po ~200 ms nastavuje vlastnu ikonu
     app.geometry(_GEOM.get("g") or "1040x940")
     app.minsize(1000, 900)
+    wa = work_area()
+    if wa and not _GEOM.get("g"):
+        try:
+            sc = app._get_window_scaling()
+        except Exception:  # noqa: BLE001
+            sc = 1.0
+        fw, fh = fit_size((1040, 940), wa, sc)
+        if (fw, fh) != (1040, 940):          # okno sa nezmesti -> zmensit (okraje sa tahat neda)
+            app.minsize(min(1000, fw), min(900, fh))
+            app.geometry(f"{fw}x{fh}")
+            log(f"okno zmensene na pracovnu plochu: {fw}x{fh}")
     texts = []  # funkcie, ktore po zmene jazyka znova nastavia texty
 
     def retext():
@@ -2373,10 +2435,12 @@ def run_gui():
         tray.hide()
         app.deiconify()
         app.state("normal")
+        lock_window_frame(app)
         app.lift()
         app.focus_force()
 
     app.bind("<Unmap>", to_tray)
+    app.bind("<Map>", lambda e: lock_window_frame(app) if e.widget is app else None)
 
     def on_close():
         # normalne zatvorenie okna = system nespadol; ak od uplatnenia nebol TDR, profil sa potvrdi
@@ -2425,6 +2489,7 @@ def run_gui():
             app.attributes("-alpha", 1.0)
         except Exception:  # noqa: BLE001
             pass
+        lock_window_frame(app)      # moznost A: okraje sa netahaju (Tk pri tom trha), maximalizacia ostava
         app.lift()
     app.after(120, reveal)          # po spusteni mainloop (customtkinter vtedy nastavuje titulok okna)
     app.mainloop()

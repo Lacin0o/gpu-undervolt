@@ -57,6 +57,7 @@ the table (*Restore factory*) always brings back the original BIOS behaviour.
 | 🖥️ **t2-gmux aware** | detects Radeon-only / Intel + Radeon / Intel-only; never powers on a switched-off Radeon |
 | 🗂️ **Tray + themes** | minimizing hides the window to the tray (tooltip with live values); blue or red accent (same palette as WMF Control) |
 | ✨ **Smooth UI** | anti-aliased sliders and charts (Pillow), only the changed part is redrawn, fast drags are merged into one redraw; the window appears fully built |
+| 🪟 **Fixed window** | 1040 × 940 (shrinks to fit the screen); edges cannot be dragged - live resizing is what makes Tk stutter - but **maximize** (button, double-click the title bar) works |
 | 📏 **A/B measurement** | `measure_ab.bat` records idle + load before and after a change and compares them |
 
 ## Screenshots

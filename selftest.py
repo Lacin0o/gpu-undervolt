@@ -327,6 +327,16 @@ if have_pil:
     px = g.render_dot(24, "#ff4d4f", "#232731").getpixel((12, 2))                 # bez prstenca: pozadie (+- prekmit)
     assert all(abs(a_ - b_) <= 4 for a_, b_ in zip(px, (0x23, 0x27, 0x31))), px
 
+# moznost A: pevny ram (bez WS_THICKFRAME) s maximalizaciou; velkost podla pracovnej plochy
+WS_DEFAULT = 0x16CF0000                                   # bezne Tk okno: CAPTION|SYSMENU|THICKFRAME|MIN|MAX|...
+assert g.frame_style(WS_DEFAULT) & g.WS_THICKFRAME == 0 and g.frame_style(WS_DEFAULT) & g.WS_MAXIMIZEBOX
+assert g.frame_style(WS_DEFAULT & ~g.WS_MAXIMIZEBOX) & g.WS_MAXIMIZEBOX                # maximalizacia sa doplni
+assert g.frame_style(g.frame_style(WS_DEFAULT)) == g.frame_style(WS_DEFAULT)          # idempotentne
+assert g.fit_size((1040, 940), (3072, 1872), 2.0) == (1040, 896)                        # 1536x960 pri 200 %, panel uloh
+assert g.fit_size((1040, 940), (3584, 2192), 2.0) == (1040, 940)                        # 1792x1120 pri 200 %
+assert g.fit_size((1040, 940), (1920, 1040), 1.0) == (1040, 940)
+assert g.lock_window_frame(object()) is False and g.work_area() is None                  # demo / mimo Windows
+
 g.LANG = "en"
 assert "calibrated" in g.tr("e_mv", mv=835)
 print("selftest OK")
