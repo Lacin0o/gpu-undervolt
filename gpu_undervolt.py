@@ -1,5 +1,5 @@
 """
-GPU Undervolt / OC v0.10.1 - Radeon Pro 5500M (A2141, Boot Camp, driver project-falcon)
+GPU Undervolt / OC v0.10.2 - Radeon Pro 5500M (A2141, Boot Camp, driver project-falcon)
 
 Edits only power-play-table fields verified from register exports:
   GFX voltage (238/246/254 + linked field 590), power limit (494, 510), GFX max clock (816).
@@ -1282,10 +1282,9 @@ def render_spark(w, h, pts, color, bg, ss=3):
         mask = Image.new("L", (W, H), 0)
         ImageDraw.Draw(mask).polygon(P + [(P[-1][0], H), (P[0][0], H)], fill=255)
         top = min(y for _, y in P)
-        grad = Image.new("L", (1, H), 0)
-        for yy in range(H):                                  # 22 % pri ciare -> 0 % dole
-            grad.putpixel((0, yy), int(56 * max(0.0, 1 - (yy - top) / max(H - top, 1))) if yy >= top else 0)
-        alpha = Image.composite(grad.resize((W, H)), Image.new("L", (W, H), 0), mask)
+        col = bytes(int(56 * max(0.0, 1 - (yy - top) / max(H - top, 1))) if yy >= top else 0 for yy in range(H))
+        grad = Image.frombytes("L", (1, H), col).resize((W, H))          # 22 % pri ciare -> 0 % dole
+        alpha = Image.composite(grad, Image.new("L", (W, H), 0), mask)
         base.paste(Image.new("RGB", (W, H), _rgb(color)), (0, 0), alpha)
         ImageDraw.Draw(base).line(P, fill=_rgb(color), width=2 * ss, joint="curve")
     return base.resize((max(int(w), 1), max(int(h), 1)), Image.LANCZOS)
@@ -1413,7 +1412,8 @@ def run_gui():
             self.value, self.on_change = rec, None
             self.hot = self.drag = self._pending = False
             self._photo = self._img = None
-            self.bind("<Configure>", lambda e: self.draw())
+            self._w, self._resizing, self._settle, self._full_pending = 0, False, None, False
+            self.bind("<Configure>", self._on_configure)
             self.bind("<Button-1>", self._press)
             self.bind("<B1-Motion>", self._mouse)
             self.bind("<ButtonRelease-1>", self._release)
@@ -1434,6 +1434,30 @@ def run_gui():
         def x(self, v):
             lo, hi = self.lo, self.hi
             return 18 + (v - lo) / max(hi - lo, 1) * self._span()
+
+        def _on_configure(self, e):
+            """Zmena velkosti okna: pocas tahania rychle kreslenie (bez supersamplingu), plna kvalita az po
+            dotiahnuti. Viac udalosti v jednom cykle sa zluci do jedneho prekreslenia."""
+            if e.width == self._w:
+                return
+            first = self._w == 0
+            self._w = e.width
+            if not first:
+                self._resizing = True
+                if self._settle is not None:
+                    self.after_cancel(self._settle)
+                self._settle = self.after(150, self._settled)
+            if not self._full_pending:
+                self._full_pending = True
+                self.after_idle(self._full)
+
+        def _full(self):
+            self._full_pending = False
+            self.draw()
+
+        def _settled(self):
+            self._settle, self._resizing = None, False
+            self.draw()
 
         def _press(self, e):
             self.drag = True
@@ -1481,7 +1505,7 @@ def run_gui():
             r = 11 if (self.hot or self.drag) else 9
             img = render_gauge(w, 60, CARD, segs, [self.x(a) for a in vals] if len(vals) <= 40 else [], DIM,
                                (self.x(self.stock), y, TXT), (self.x(self.rec), y, GOOD),
-                               (self.x(self.value), y, r, AMB if oc else ACC, BG))
+                               (self.x(self.value), y, r, AMB if oc else ACC, BG), ss=1 if self._resizing else 3)
             self._photo = ImageTk.PhotoImage(img, master=self)
             if self._img is None:
                 self._img = self.create_image(0, 0, image=self._photo, anchor="nw")
@@ -1542,7 +1566,30 @@ def run_gui():
             self.title_key, self.unit, self.color, self.fmt = "", "", color, fmt
             self.vals = deque(maxlen=120)
             self._photo = None
-            self.bind("<Configure>", lambda e: self.draw())
+            self._w, self._resizing, self._settle, self._full_pending = 0, False, None, False
+            self.bind("<Configure>", self._on_configure)
+
+        def _on_configure(self, e):
+            if e.width == self._w:
+                return
+            first = self._w == 0
+            self._w = e.width
+            if not first:
+                self._resizing = True
+                if self._settle is not None:
+                    self.after_cancel(self._settle)
+                self._settle = self.after(150, self._settled)
+            if not self._full_pending:
+                self._full_pending = True
+                self.after_idle(self._full)
+
+        def _full(self):
+            self._full_pending = False
+            self.draw()
+
+        def _settled(self):
+            self._settle, self._resizing = None, False
+            self.draw()
 
         def push(self, v):
             if v is not None:
@@ -1561,7 +1608,8 @@ def run_gui():
                 pts = [(6 + i * (w - 12) / max(n - 1, 1), h - 6 - (v - lo) / (hi - lo) * (h - 34))
                        for i, v in enumerate(self.vals)]
             if pil_ok:
-                self._photo = ImageTk.PhotoImage(render_spark(w, h, pts, self.color, CARD), master=self)
+                self._photo = ImageTk.PhotoImage(render_spark(w, h, pts, self.color, CARD, ss=1 if self._resizing else 3),
+                                                 master=self)
                 self.create_image(0, 0, image=self._photo, anchor="nw")
             elif len(pts) >= 2:
                 self.create_line(*[c for p_ in pts for c in p_], fill=self.color, width=2, smooth=True)
