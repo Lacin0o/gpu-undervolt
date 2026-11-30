@@ -1,5 +1,5 @@
 """
-GPU Undervolt / OC v0.4 - Radeon Pro 5500M (A2141, Boot Camp, driver project-falcon)
+GPU Undervolt / OC v0.4.1 - Radeon Pro 5500M (A2141, Boot Camp, driver project-falcon)
 
 Edits only power-play-table fields verified from register exports:
   GFX voltage (238/246/254 + linked field 590), power limit (494, 510), GFX max clock (816).
@@ -63,9 +63,12 @@ STR = {
         "g_stock": "stock", "g_rec": "odporúčané",
         "delta": "{d:+d} {u} oproti stock ({p:+.0f} %)", "oc_tag": "   ⚠ OC (nad odporúčané)",
         "live": "Živé hodnoty", "l_temp": "Teplota GPU", "l_clk": "Takt GFX", "l_pw": "Príkon", "l_volt": "Napätie jadra",
-        "hw_none": "HWiNFO nenájdené. Spusti HWiNFO64 a zapni Settings → Shared Memory Support.",
-        "hw_ok": "HWiNFO: pripojené (experimentálne, názvy senzorov sú v log.txt).",
-        "hw_nosens": "HWiNFO beží, ale senzory AMD GPU sa nenašli.",
+        "src_adl": "Zdroj: ovládač AMD (ADL) – HWiNFO netreba.",
+        "hw_none": "Živé hodnoty nedostupné: ovládač AMD ich neposkytol a HWiNFO nebeží. Spusti HWiNFO64, nechaj otvorené okno Sensors a zapni Settings → Shared Memory Support. Podrobnosti v log.txt.",
+        "hw_stale": "HWiNFO beží, ale zdieľaná pamäť sa neaktualizuje – vo free verzii sa vypína po 12 h (znova ju zapni v Settings) alebo je zavreté okno Sensors.",
+        "hw_ok": "Zdroj: HWiNFO (názvy senzorov sú v log.txt).",
+        "hw_nosens": "HWiNFO beží, ale senzor AMD GPU sa nenašiel (zoznam senzorov je v log.txt).",
+        "hw_nomatch": "HWiNFO vidí GPU, ale nespoznal som názvy hodnôt – pošli log.txt.",
         "sw_temp": "Dočasne (bezpečné): po reštarte GPU vrátiť pôvodnú tabuľku do registra",
         "sw_auto": "Uplatniť profil po prihlásení (úloha v Plánovači)",
         "b_apply": "Použiť", "b_restore": "Obnoviť odporúčané", "b_stock": "Test: továrenské",
@@ -103,9 +106,12 @@ STR = {
         "g_stock": "stock", "g_rec": "recommended",
         "delta": "{d:+d} {u} vs stock ({p:+.0f} %)", "oc_tag": "   ⚠ OC (above recommended)",
         "live": "Live values", "l_temp": "GPU temperature", "l_clk": "GFX clock", "l_pw": "Power", "l_volt": "Core voltage",
-        "hw_none": "HWiNFO not found. Start HWiNFO64 and enable Settings → Shared Memory Support.",
-        "hw_ok": "HWiNFO: connected (experimental, sensor names are in log.txt).",
-        "hw_nosens": "HWiNFO is running but no AMD GPU sensors were found.",
+        "src_adl": "Source: AMD driver (ADL) – no HWiNFO needed.",
+        "hw_none": "No live values: the AMD driver did not provide them and HWiNFO is not running. Start HWiNFO64, keep the Sensors window open and enable Settings → Shared Memory Support. Details in log.txt.",
+        "hw_stale": "HWiNFO is running but shared memory is not updating – the free version turns it off after 12 h (re-enable it in Settings) or the Sensors window is closed.",
+        "hw_ok": "Source: HWiNFO (sensor names are in log.txt).",
+        "hw_nosens": "HWiNFO is running but no AMD GPU sensor was found (sensor list is in log.txt).",
+        "hw_nomatch": "HWiNFO sees the GPU but the value names were not recognised – send log.txt.",
         "sw_temp": "Temporary (safe): put the original table back into the registry after the GPU restart",
         "sw_auto": "Apply profile at login (Task Scheduler)",
         "b_apply": "Apply", "b_restore": "Restore recommended", "b_stock": "Test: factory (stock)",
@@ -413,14 +419,131 @@ def apply_profile():
         log(f"apply-profile error: {e}")
 
 
-# ---------------------------------------------------------------- HWiNFO shared memory
+# ---------------------------------------------------------------- live hodnoty: ovladac AMD (ADL), zaloha HWiNFO
+PMLOG_N = 256                                         # ADL_PMLOG_MAX_SENSORS
+PMLOG = {"clk": 1, "temp": 8, "volt": 21, "pw": 23}   # GFXCLK, TEMPERATURE_EDGE, GFX_VOLTAGE, ASIC_POWER (ADL_PMLOG_SENSORS)
+PMLOG_BUF = 4 + 8 * PMLOG_N + 64
+
+
+def parse_pmlog(raw):
+    """ADLPMLogDataOutput {int size; {int supported; int value} sensors[256]} -> {temp, clk, pw, volt}.
+    Poradie size/sensors sa overi podla priznakov 'supported' (musia byt 0/1). None = nespoznane."""
+    for start in (4, 0):
+        pairs = [struct.unpack_from("<ii", raw, start + 8 * i) for i in range(PMLOG_N)]
+        if all(s in (0, 1) for s, _ in pairs) and any(s for s, _ in pairs):
+            break
+    else:
+        return None
+    out = {k: float(pairs[i][1]) for k, i in PMLOG.items() if pairs[i][0]}
+    if "volt" in out:
+        out["volt"] = out["volt"] / 1000 if out["volt"] > 10 else out["volt"]   # ADL dava mV
+    if "temp" in out and not -20 < out["temp"] < 150:
+        del out["temp"]
+    return out
+
+
+class Adl:
+    """Senzory priamo z ovladaca AMD (atiadlxx.dll) - netreba HWiNFO."""
+
+    RETRY = 10
+
+    def __init__(self):
+        self.dll = self.ctx = self.idx = None
+        self.next_try, self.err_logged = 0.0, set()
+        self.buf = ctypes.create_string_buffer(PMLOG_BUF)
+
+    def _fail(self, msg):
+        if msg not in self.err_logged:
+            self.err_logged.add(msg)
+            log(f"ADL: {msg}")
+        self.idx = None
+        self.next_try = time.time() + self.RETRY
+        return None
+
+    def _query(self, i):
+        ctypes.memset(self.buf, 0, PMLOG_BUF)
+        r = self.dll.ADL2_New_QueryPMLogData_Get(self.ctx, i, self.buf)
+        return parse_pmlog(self.buf.raw) if r >= 0 else None
+
+    def _init(self):
+        if self.dll is None:
+            try:
+                self.dll = ctypes.CDLL("atiadlxx.dll" if struct.calcsize("P") == 8 else "atiadlxy.dll")
+                malloc = ctypes.cdll.msvcrt.malloc
+                malloc.restype, malloc.argtypes = ctypes.c_void_p, [ctypes.c_size_t]
+                cbt = ctypes.WINFUNCTYPE(ctypes.c_void_p, ctypes.c_int)
+                self._cb = cbt(lambda n: malloc(n))  # referencia musi zostat nazive
+                self.dll.ADL2_Main_Control_Create.argtypes = [cbt, ctypes.c_int, ctypes.POINTER(ctypes.c_void_p)]
+                self.dll.ADL2_New_QueryPMLogData_Get.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_void_p]
+                self.dll.ADL2_Adapter_NumberOfAdapters_Get.argtypes = [ctypes.c_void_p, ctypes.POINTER(ctypes.c_int)]
+            except (OSError, AttributeError) as e:
+                self.dll = None
+                return self._fail(f"kniznica/funkcia nedostupna: {e}")
+        if self.ctx is None:
+            ctx = ctypes.c_void_p()
+            r = self.dll.ADL2_Main_Control_Create(self._cb, 1, ctypes.byref(ctx))
+            if r < 0:
+                return self._fail(f"ADL2_Main_Control_Create = {r}")
+            self.ctx = ctx
+        n = ctypes.c_int()
+        self.dll.ADL2_Adapter_NumberOfAdapters_Get(self.ctx, ctypes.byref(n))
+        for i in range(n.value):
+            if self._query(i):
+                self.idx = i
+                log(f"ADL: adapter {i} z {n.value}, PMLog OK")
+                return True
+        return self._fail(f"ziadny z {n.value} adapterov nevratil PMLog data")
+
+    def read(self):
+        if sys.platform != "win32":
+            return None
+        try:
+            if self.idx is None:
+                if time.time() < self.next_try or not self._init():
+                    return None
+            d = self._query(self.idx)
+            # po restarte GPU (pnputil) moze byt kontext neplatny -> o chvilu znova inicializovat
+            return d if d else self._fail("dotaz zlyhal (restart GPU?)")
+        except Exception as e:  # noqa: BLE001
+            return self._fail(f"chyba: {e}")
+
+
+def pick_hwinfo(rows):
+    """rows = [(label, unit, value)] senzorov AMD GPU -> {temp, clk, pw, volt} podla priorit nazvov."""
+    def first(cond, prefer=()):
+        cands = [(l.lower(), v) for l, u, v in rows if cond(l.lower(), u)]
+        for p in prefer:
+            for l, v in cands:
+                if p in l:
+                    return v
+        return cands[0][1] if cands else None
+
+    no = lambda l, *w: not any(x in l for x in w)  # noqa: E731
+    found = {
+        "temp": first(lambda l, u: "temp" in l and u.endswith("C") and no(l, "hot", "junction", "mem", "vr", "liquid"),
+                      ("gpu temperature", "edge")),
+        "clk": first(lambda l, u: "clock" in l and u.lower() == "mhz" and no(l, "mem", "soc", "video", "vclk", "dclk", "fclk"),
+                     ("gpu clock", "gfx")),
+        "pw": first(lambda l, u: "power" in l and u == "W" and no(l, "limit"), ("asic", "ppt", "total", "gpu power")),
+        "volt": first(lambda l, u: "voltage" in l and u == "V" and no(l, "mem", "soc", "vddci", "mvdd"),
+                      ("core", "vddc", "gfx")),
+    }
+    return {k: v for k, v in found.items() if v is not None}
+
+
 class Hwinfo:
+    """HWiNFO Shared Memory (Global\\HWiNFO_SENS_SM2). read() -> (data | None, stavovy kluc)."""
     SIG = 0x53695748  # 'HWiS'
+    STALE = 30        # s bez aktualizacie = HWiNFO uz zdielanu pamat neplni (12 h limit free verzie, zavrete Sensors)
 
     def __init__(self):
         self.h = self.p = None
-        self.logged = False
-        self.t0 = time.time()
+        self.logged = set()
+
+    def _log_once(self, tag, msg):
+        if tag not in self.logged:
+            self.logged.add(tag)
+            log(msg)
 
     def _open(self):
         k = ctypes.windll.kernel32
@@ -430,10 +553,11 @@ class Hwinfo:
         k.MapViewOfFile.argtypes = [ctypes.c_void_p, ctypes.c_uint32, ctypes.c_uint32, ctypes.c_uint32, ctypes.c_size_t]
         h = k.OpenFileMappingW(4, 0, "Global\\HWiNFO_SENS_SM2")
         if not h:
+            self._log_once("open", f"HWiNFO: OpenFileMapping zlyhalo (GetLastError={k.GetLastError()})")
             return False
         p = k.MapViewOfFile(h, 4, 0, 0, 0)
         if not p:
-            k.CloseHandle(h)
+            k.CloseHandle(ctypes.c_void_p(h))
             return False
         self.h, self.p = h, p
         return True
@@ -450,49 +574,57 @@ class Hwinfo:
         self.h = self.p = None
 
     def read(self):
-        """dict {temp, clk, pw, volt} (co sa nasielo) alebo None, ak HWiNFO nebezi."""
-        if DEMO:
-            t = time.time() - self.t0
-            return {"temp": 62 + 6 * math.sin(t / 7) + 1.5 * math.sin(t * 1.7),
-                    "clk": 1330 + 60 * math.sin(t / 3), "pw": 38 + 5 * math.sin(t / 4), "volt": 0.78 + 0.01 * math.sin(t)}
+        if sys.platform != "win32":
+            return None, "hw_none"
         try:
             if not self.p and not self._open():
-                return None
+                return None, "hw_none"
             hdr = struct.unpack("<IIIqIIIIII", ctypes.string_at(self.p, 44))
             if hdr[0] != self.SIG:
                 self.close()
-                return None
+                return None, "hw_none"
+            if abs(time.time() - hdr[3]) > self.STALE:
+                self._log_once("stale", f"HWiNFO: data stare {time.time() - hdr[3]:.0f} s")
+                self.close()            # drzat stary handle by navzdy ukazovalo zamrznute hodnoty
+                return None, "hw_stale"
             _, _, _, _, so, ss, sn, ro, rs, rn = hdr
             buf = ctypes.string_at(self.p, max(so + ss * sn, ro + rs * rn))
             dec = lambda b: b.split(b"\0")[0].decode("cp1252", "replace")  # noqa: E731
-            amd = {i for i in range(sn) if any(s in dec(buf[so + i * ss + 8:so + i * ss + 136]).lower()
-                                               for s in ("radeon", "5500m"))}
-            out, rows = {}, []
+            names = [dec(buf[so + i * ss + 8:so + i * ss + 136]) for i in range(sn)]
+            self._log_once("names", "HWiNFO senzory: " + " | ".join(names))
+            amd = {i for i, n in enumerate(names) if any(s in n.lower() for s in ("radeon", "5500m", "navi"))}
+            if not amd:
+                return None, "hw_nosens"
+            rows = []
             for i in range(rn):
                 b = ro + i * rs
-                if struct.unpack_from("<I", buf, b + 4)[0] not in amd:
-                    continue
-                label = dec(buf[b + 140:b + 268]) or dec(buf[b + 12:b + 140])
-                unit = dec(buf[b + 268:b + 284])
-                val = struct.unpack_from("<d", buf, b + 284)[0]
-                rows.append(f"{label} [{unit}] = {val:.3f}")
-                l = label.lower()
-                if "temp" not in out and "temperature" in l and unit.endswith("C") and "hot" not in l and "mem" not in l:
-                    out["temp"] = val
-                elif "clk" not in out and "clock" in l and "mem" not in l and "soc" not in l and unit.lower() == "mhz":
-                    out["clk"] = val
-                elif "pw" not in out and "power" in l and unit == "W":
-                    out["pw"] = val
-                elif "volt" not in out and "voltage" in l and unit == "V":
-                    out["volt"] = val
-            if not self.logged and rows:
-                self.logged = True
-                log("HWiNFO sensors (AMD):\n  " + "\n  ".join(rows))
-            return out
+                if struct.unpack_from("<I", buf, b + 4)[0] in amd:
+                    rows.append((dec(buf[b + 140:b + 268]) or dec(buf[b + 12:b + 140]), dec(buf[b + 268:b + 284]),
+                                 struct.unpack_from("<d", buf, b + 284)[0]))
+            self._log_once("rows", "HWiNFO hodnoty AMD:\n  " + "\n  ".join(f"{l} [{u}] = {v:.3f}" for l, u, v in rows))
+            out = pick_hwinfo(rows)
+            return (out, "hw_ok") if out else (None, "hw_nomatch")
         except Exception as e:  # noqa: BLE001
-            log(f"HWiNFO error: {e}")
+            self._log_once(f"err{e}", f"HWiNFO chyba: {e}")
             self.close()
-            return None
+            return None, "hw_none"
+
+
+class Live:
+    """Najprv ovladac AMD (ADL), ak nedava data, tak HWiNFO. read() -> (data | None, stavovy kluc)."""
+
+    def __init__(self):
+        self.adl, self.hw, self.t0 = Adl(), Hwinfo(), time.time()
+
+    def read(self):
+        if DEMO:
+            t = time.time() - self.t0
+            return ({"temp": 62 + 6 * math.sin(t / 7) + 1.5 * math.sin(t * 1.7), "clk": 1330 + 60 * math.sin(t / 3),
+                     "pw": 38 + 5 * math.sin(t / 4), "volt": 0.78 + 0.01 * math.sin(t)}, "src_adl")
+        d = self.adl.read()
+        if d:
+            return d, "src_adl"
+        return self.hw.read()
 
 
 # ---------------------------------------------------------------- GUI
@@ -591,7 +723,7 @@ def run_gui():
                 self.create_line(*pts, fill=self.color, width=2, smooth=True)
 
     key = find_gpu_key()
-    q, hw = queue.Queue(), Hwinfo()
+    q, live = queue.Queue(), Live()
     calib = load_calib()
     ctk.set_appearance_mode("dark")
     app = ctk.CTk(fg_color=BG)
@@ -836,8 +968,7 @@ def run_gui():
         app.after(150, pump)
 
     def poll():
-        data = hw.read()
-        hw_state["k"] = "hw_none" if data is None else "hw_ok" if data else "hw_nosens"
+        data, hw_state["k"] = live.read()
         hwlab.configure(text=tr(hw_state["k"]))
         for k, s in sparks.items():
             s.push(data.get(k) if data else None)

@@ -1,7 +1,7 @@
 # GPU Undervolt / OC (Radeon Pro 5500M, A2141, Boot Camp)
 
 Windowed tool (SK/EN switch) for undervolt, power limit and max clock of the Radeon Pro 5500M
-with the [project-falcon](https://github.com/icywire/project-falcon) driver.
+with the [project-falcon](https://github.com/icywire/project-falcon) driver. Okienkovy nastroj (SK/EN).
 
 ![preview](docs/preview_en.png)
 
@@ -13,7 +13,10 @@ with the [project-falcon](https://github.com/icywire/project-falcon) driver.
 - **safe mode**: after the GPU restart the original table is put back into the registry, so a bad value
   cannot block the login (a crash while running is still possible)
 - backups + `original.reg` (double-click in Safe Mode) in `%USERPROFILE%\gpu_undervolt_backup`
-- live values from HWiNFO (enable *Shared Memory Support*) - experimental
+- live values (temperature, GFX clock, power, core voltage) read **directly from the AMD driver (ADL)**;
+  HWiNFO is only a fallback. For HWiNFO enable *Settings -> Shared Memory Support* and keep the Sensors window
+  open - the free version switches it off after 12 h. The source and any problem are shown in the app and
+  written to `log.txt`
 
 ## Voltage calibration (why "Capture from MPT")
 Besides the three voltage fields, the table has a linked field (offset 590) that is **not linear** in voltage

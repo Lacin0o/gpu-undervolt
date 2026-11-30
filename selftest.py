@@ -56,6 +56,33 @@ assert raises(g.capture_point, bytes(oor), base)
 for args in ((810, 56, 1400), (810, 29, 1400), (810, 45, 1550), (810, 45, 1425), (1050, 45, 1400), (700, 45, 1400)):
     assert raises(g.apply_fields, base, *args, cal), args
 assert raises(g.read_fields, base[:-1])
+# live hodnoty: ADL PMLog (obe mozne poradia struktury) a vyber z HWiNFO
+import struct  # noqa: E402
+
+
+def pmlog(sensors, size_first=True):
+    pairs = [(0, 0)] * g.PMLOG_N
+    for i, v in sensors.items():
+        pairs[i] = (1, v)
+    body = b"".join(struct.pack("<ii", *p) for p in pairs)
+    raw = (struct.pack("<i", 0) + body) if size_first else (body + struct.pack("<i", 0))
+    return raw + bytes(g.PMLOG_BUF - len(raw))
+
+
+want = {"clk": 1380.0, "temp": 64.0, "volt": 0.806, "pw": 41.0}
+for sf in (True, False):
+    assert g.parse_pmlog(pmlog({1: 1380, 8: 64, 21: 806, 23: 41, 2: 1500}, sf)) == want, sf
+assert g.parse_pmlog(bytes(g.PMLOG_BUF)) is None                                   # nic podporovane
+assert g.parse_pmlog(pmlog({1: 1380})) == {"clk": 1380.0}
+
+rows = [("GPU Temperature", "°C", 63.0), ("GPU Hot Spot Temperature", "°C", 80.0), ("GPU Memory Temperature", "°C", 70.0),
+        ("GPU Memory Clock", "MHz", 1500.0), ("GPU SoC Clock", "MHz", 900.0), ("GPU Clock", "MHz", 1390.0),
+        ("GPU Core Voltage (VDDCR_GFX)", "V", 0.806), ("GPU Memory Voltage (MVDDC)", "V", 1.35),
+        ("GPU Power Limit", "W", 50.0), ("GPU ASIC Power", "W", 39.5)]
+assert g.pick_hwinfo(rows) == {"temp": 63.0, "clk": 1390.0, "volt": 0.806, "pw": 39.5}, g.pick_hwinfo(rows)
+assert g.pick_hwinfo([("GPU Hot Spot Temperature", "°C", 80.0)]) == {}
+assert g.Live().read()[1] == "src_adl"                                             # demo
+
 g.LANG = "en"
 assert "calibrated" in g.tr("e_mv", mv=835)
 print("selftest OK")
