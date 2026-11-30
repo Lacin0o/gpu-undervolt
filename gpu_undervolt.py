@@ -1,5 +1,5 @@
 """
-GPU Undervolt / OC v0.10 - Radeon Pro 5500M (A2141, Boot Camp, driver project-falcon)
+GPU Undervolt / OC v0.10.1 - Radeon Pro 5500M (A2141, Boot Camp, driver project-falcon)
 
 Edits only power-play-table fields verified from register exports:
   GFX voltage (238/246/254 + linked field 590), power limit (494, 510), GFX max clock (816).
@@ -1589,7 +1589,12 @@ def run_gui():
         except Exception:  # noqa: BLE001
             pass
     app = ctk.CTk(fg_color=BG)
-    app.withdraw()                  # okno sa ukaze az hotove (bez blikania pri skladani)
+    # Okno je pocas skladania priehladne a zobrazi sa az hotove. NIE withdraw(): customtkinter si withdraw()
+    # pred mainloop zapamata a pri nastaveni tmaveho titulku na Windowse okno uz nikdy neukaze.
+    try:
+        app.attributes("-alpha", 0.0)
+    except Exception:  # noqa: BLE001
+        pass
     app.title("GPU Undervolt")
 
     def set_icon():
@@ -2367,9 +2372,13 @@ def run_gui():
     retext()
     pump()
     poll()
-    app.update_idletasks()
-    app.deiconify()                 # hotove okno naraz
-    app.lift()
+    def reveal():
+        try:
+            app.attributes("-alpha", 1.0)
+        except Exception:  # noqa: BLE001
+            pass
+        app.lift()
+    app.after(120, reveal)          # po spusteni mainloop (customtkinter vtedy nastavuje titulok okna)
     app.mainloop()
     return restart["yes"]
 
