@@ -267,6 +267,43 @@ chk = dict((k, v) for k, v, _ in ms.checks(ms.summarize(rows_), {"mv": 760, "pl"
 assert chk == {"zataz": "OK", "napätie": "NAD", "takt": "NAD", "power limit": "NEDOSIAHNUTÝ"}, chk
 assert ms.parse_expect("800/40/1400") == {"mv": 800, "pl": 40, "clk": 1400} and ms.parse_expect("x") is None
 
+# prikazy bez okna konzoly: vsetky volania idu cez run_hidden (okrem explorer na otvorenie priecinka)
+import inspect  # noqa: E402
+import subprocess as sp  # noqa: E402
+src = inspect.getsource(g)
+assert src.count("subprocess.run(") == 1 and "creationflags=NO_WINDOW" in src
+assert g.NO_WINDOW == getattr(sp, "CREATE_NO_WINDOW", 0)
+calls = []
+orig_run = sp.run
+sp.run = lambda *a, **k: calls.append(k) or sp.CompletedProcess(a[0], 0, "", "")
+g.run_hidden(["x"])
+sp.run = orig_run
+assert calls[0]["creationflags"] == g.NO_WINDOW and calls[0]["capture_output"] is True
+
+# ikona: .ico so vsetkymi velkostami (16-256) a PNG pre tray
+ico = g.asset("icon.ico").read_bytes()
+assert ico[:4] == b"\x00\x00\x01\x00"
+sizes = sorted((ico[6 + 16 * i] or 256) for i in range(int.from_bytes(ico[4:6], "little")))
+assert sizes == [16, 20, 24, 32, 40, 48, 64, 128, 256], sizes
+assert g.asset("icon.png").read_bytes()[:8] == b"\x89PNG\r\n\x1a\n"
+# temy: rovnake kluce, ikony pre kazdu temu, ulozenie v config.json
+assert set(g.THEMES) == {"blue", "red"} and all(set(t) == set(g.THEME_KEYS) for t in g.THEMES.values())
+for t in g.THEMES.values():
+    assert g.asset(t["ICON"] + ".ico").exists() and g.asset(t["ICON"] + ".png").exists()
+g.apply_theme("red")
+assert g.ACC == "#ff3b45" and g.ICON == "icon_red" and g.AMB == "#fbbf24" and g.GOOD == "#4ade80"
+g.apply_theme("blue")
+assert g.ACC == "#4cc2ff"
+g.THEME, g.LANG = "red", "en"
+g.save_config()
+g.THEME, g.LANG = "blue", "sk"
+g.load_config()
+assert (g.THEME, g.LANG) == ("red", "en")
+g.CONFIG.write_text('{"lang": "sk", "theme": "zelena"}')
+g.load_config()
+assert g.THEME == "red" and g.LANG == "sk"                                       # neznama tema sa ignoruje
+g.THEME = "blue"
+
 g.LANG = "en"
 assert "calibrated" in g.tr("e_mv", mv=835)
 print("selftest OK")

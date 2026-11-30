@@ -1,5 +1,5 @@
 """
-GPU Undervolt / OC v0.7.4 - Radeon Pro 5500M (A2141, Boot Camp, driver project-falcon)
+GPU Undervolt / OC v0.9 - Radeon Pro 5500M (A2141, Boot Camp, driver project-falcon)
 
 Edits only power-play-table fields verified from register exports:
   GFX voltage (238/246/254 + linked field 590), power limit (494, 510), GFX max clock (816).
@@ -126,6 +126,9 @@ STR = {
         "hw_igpu": "Radeon je vypnutý (t2-gmux režim iGPU) – živé hodnoty nie sú k dispozícii.",
         "test_hybrid": "Režim Intel + Radeon: benchmark musí bežať na Radeone – v Nastavenia → Systém → Obrazovka → Grafika mu nastav „Vysoký výkon“.",
 
+        "tray_open": "Otvoriť GPU Undervolt", "tray_quit": "Ukončiť",
+        "th_blue": "Modrá", "th_red": "Červená", "th_busy": "Tému zmeníš po skončení testu alebo prebiehajúcej zmeny.",
+        "tray_none": "Ikona v lište nie je dostupná (chýba knižnica pystray) – okno sa len minimalizuje.",
         "b_apply": "Použiť", "b_restore": "Obnoviť odporúčané", "b_factory": "Obnoviť továrenské",
         "b_folder": "Priečinok záloh", "b_capture": "Načítať z MPT",
         "pre_lbl": "Predvoľby:", "pre_rec": "Odporúčaný", "pre_perf": "Výkon", "pre_eco": "Úsporný", "pre_quiet": "Tichý",
@@ -221,6 +224,9 @@ STR = {
         "hw_igpu": "The Radeon is powered off (t2-gmux iGPU mode) – no live values.",
         "test_hybrid": "Intel + Radeon mode: the benchmark must run on the Radeon – set it to \"High performance\" in Settings → System → Display → Graphics.",
 
+        "tray_open": "Open GPU Undervolt", "tray_quit": "Quit",
+        "th_blue": "Blue", "th_red": "Red", "th_busy": "Change the theme after the test or the running change finishes.",
+        "tray_none": "The tray icon is not available (pystray library missing) – the window is only minimized.",
         "b_apply": "Apply", "b_restore": "Restore recommended", "b_factory": "Restore factory",
         "b_folder": "Backup folder", "b_capture": "Import from MPT",
         "pre_lbl": "Presets:", "pre_rec": "Recommended", "pre_perf": "Performance", "pre_eco": "Efficient", "pre_quiet": "Quiet",
@@ -288,20 +294,25 @@ def detect_lang():
     return "sk"
 
 
+THEME = "blue"
+
+
 def load_config():
-    global LANG
+    global LANG, THEME
     LANG = detect_lang()
     try:
         c = json.loads(CONFIG.read_text())
         if c.get("lang") in STR:
             LANG = c["lang"]
+        if c.get("theme") in THEMES:
+            THEME = c["theme"]
     except Exception:
         pass
 
 
 def save_config():
     DIR.mkdir(exist_ok=True)
-    CONFIG.write_text(json.dumps({"lang": LANG}))
+    CONFIG.write_text(json.dumps({"lang": LANG, "theme": THEME}))
 
 
 # ---------------------------------------------------------------- cista logika
@@ -619,8 +630,17 @@ def delete_table(key):
         winreg.DeleteValue(k, VALUE)
 
 
+# Appka bezi bez konzoly (pythonw / .exe --noconsole): bez CREATE_NO_WINDOW by kazdy prikaz otvoril modre okno
+NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+
+
+def run_hidden(args, **kw):
+    """subprocess.run bez okna konzoly (powershell, schtasks)."""
+    return subprocess.run(args, capture_output=True, creationflags=NO_WINDOW, **kw)
+
+
 def ps(cmd):
-    r = subprocess.run(["powershell", "-NoProfile", "-Command", cmd], capture_output=True, text=True)
+    r = run_hidden(["powershell", "-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-Command", cmd], text=True)
     return r.returncode, (r.stdout + r.stderr).strip()
 
 
@@ -750,7 +770,7 @@ def is_admin():
 def task_exists():
     if DEMO:
         return _demo_sys["task"]
-    return subprocess.run(["schtasks", "/Query", "/TN", TASK], capture_output=True).returncode == 0
+    return run_hidden(["schtasks", "/Query", "/TN", TASK]).returncode == 0
 
 
 def autostart(enable):
@@ -760,7 +780,7 @@ def autostart(enable):
         _demo_sys["task"] = enable
         return True
     if not enable:
-        return subprocess.run(["schtasks", "/Delete", "/TN", TASK, "/F"], capture_output=True, text=True).returncode == 0
+        return run_hidden(["schtasks", "/Delete", "/TN", TASK, "/F"], text=True).returncode == 0
     if getattr(sys, "frozen", False):  # zabalene do .exe (PyInstaller)
         exe, args = sys.executable, "--agent"
     else:
@@ -1218,12 +1238,83 @@ class Live:
         return self.hw.read()
 
 
+def asset(name):
+    """Subor z priecinka assets - pri behu zo zdrojakov aj v zabalenom .exe (PyInstaller --add-data)."""
+    return Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parent)) / "assets" / name
+
+
+class Tray:
+    """Ikona v oblasti oznameni (pystray). Bez kniznice pystray/Pillow je nedostupna - okno sa len minimalizuje.
+    Akcie z menu idu do fronty `q` (tkinter nie je thread-safe)."""
+
+    def __init__(self, q, tip, png="icon.png"):
+        self.q, self.tip, self.png, self.icon, self.err = q, tip, png, None, None
+
+    def _make(self, open_text, quit_text):
+        try:
+            import pystray
+            from PIL import Image
+        except ImportError as e:
+            self.err = str(e)
+            log(f"tray nedostupny: {e}")
+            return None
+        img = Image.open(asset(self.png))
+        menu = pystray.Menu(pystray.MenuItem(open_text, lambda: self.q.put(("tray_show", None)), default=True),
+                            pystray.Menu.SEPARATOR,
+                            pystray.MenuItem(quit_text, lambda: self.q.put(("tray_quit", None))))
+        icon = pystray.Icon("GpuUndervolt", img, self.tip, menu)
+        threading.Thread(target=icon.run, daemon=True).start()      # run() bez setup = hned viditelna
+        return icon
+
+    def show(self, open_text, quit_text):
+        """True = ikona je v tray (okno sa moze skryt)."""
+        if self.icon is None and self.err is None:
+            self.icon = self._make(open_text, quit_text)
+            return self.icon is not None
+        if self.icon is not None:
+            self.icon.visible = True
+        return self.icon is not None
+
+    def hide(self):
+        if self.icon is not None:
+            self.icon.visible = False
+
+    def title(self, text):
+        if self.icon is not None and self.icon.title != text:
+            self.icon.title = text
+
+    def stop(self):
+        if self.icon is not None:
+            try:
+                self.icon.stop()
+            except Exception:  # noqa: BLE001
+                pass
+
+
 # ---------------------------------------------------------------- GUI
-BG, CARD, CARD2 = "#111317", "#1a1d23", "#232731"
-TXT, DIM = "#e8eaed", "#8b93a1"
-ACC, ACC_D, AMB, AMB_D = "#4cc2ff", "#1f5a78", "#fbbf24", "#6b5418"
-GOOD, WARN = "#4ade80", "#fbbf24"
+# Temy: oranzova (riziko/OC) a zelena (odporucane) su v oboch rovnake, aby varovanie ostalo odlisitelne od akcentu.
+THEMES = {
+    "blue": dict(BG="#111317", CARD="#1a1d23", CARD2="#232731", TXT="#e8eaed", DIM="#8b93a1", ACC="#4cc2ff",
+                 ACC_D="#1f5a78", ACC_T="#04141c", ACC_HOV="#7fd3ff", SEL="#2a7fb0", SP_TEMP="#ff8a65", SP_CLK="#4cc2ff",
+                 ICON="icon"),
+    "red": dict(BG="#121011", CARD="#1d191a", CARD2="#2a2324", TXT="#f1eceb", DIM="#a1918f", ACC="#ff3b45",
+                ACC_D="#6e1a20", ACC_T="#ffffff", ACC_HOV="#ff6a71", SEL="#c8202b", SP_TEMP="#ffa36c", SP_CLK="#ff5c63",
+                ICON="icon_red"),
+}
+AMB, AMB_D, GOOD, WARN = "#fbbf24", "#6b5418", "#4ade80", "#fbbf24"
 FONT = "Segoe UI"
+
+
+def apply_theme(name):
+    """Nastavi globalne farby (BG, CARD, ACC, ...) podla temy; widgety sa vytvaraju az potom."""
+    g_ = globals()
+    for k, v in THEMES.get(name, THEMES["blue"]).items():
+        g_[k] = v
+
+
+THEME_KEYS = ("BG", "CARD", "CARD2", "TXT", "DIM", "ACC", "ACC_D", "ACC_T", "ACC_HOV", "SEL", "SP_TEMP", "SP_CLK", "ICON")
+assert all(set(t) == set(THEME_KEYS) for t in THEMES.values())
+BG, CARD, CARD2, TXT, DIM, ACC, ACC_D, ACC_T, ACC_HOV, SEL, SP_TEMP, SP_CLK, ICON = (THEMES["blue"][k] for k in THEME_KEYS)
 
 
 def run_gui():
@@ -1232,6 +1323,8 @@ def run_gui():
     import customtkinter as ctk
 
     load_config()
+    apply_theme(THEME)
+    restart = {"yes": False}
 
     class Gauge(tk.Canvas):
         """Posuvnik: povolene hodnoty (znacky), stock z VBIOS, odporucana hodnota a aktualna volba."""
@@ -1341,8 +1434,21 @@ def run_gui():
     q, live = queue.Queue(), Live()
     calib = load_calib()
     ctk.set_appearance_mode("dark")
+    if sys.platform == "win32" and not DEMO:
+        try:
+            ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("Lacin0o.GpuUndervolt")
+        except Exception:  # noqa: BLE001
+            pass
     app = ctk.CTk(fg_color=BG)
     app.title("GPU Undervolt")
+
+    def set_icon():
+        try:
+            app.iconbitmap(str(asset(ICON + ".ico")))
+        except Exception as e:  # noqa: BLE001
+            log(f"ikona okna: {e}")
+    set_icon()
+    app.after(300, set_icon)        # customtkinter po ~200 ms nastavuje vlastnu ikonu
     app.geometry("1040x940")
     app.minsize(1000, 900)
     texts = []  # funkcie, ktore po zmene jazyka znova nastavia texty
@@ -1362,10 +1468,34 @@ def run_gui():
         save_config()
         retext()
 
-    seg = ctk.CTkSegmentedButton(head, values=["SK", "EN"], command=on_lang, width=90, selected_color="#2a7fb0",
-                                 selected_hover_color="#2a7fb0", text_color=TXT, unselected_color=CARD2)
+    seg = ctk.CTkSegmentedButton(head, values=["SK", "EN"], command=on_lang, width=90, selected_color=SEL,
+                                 selected_hover_color=SEL, text_color=TXT, unselected_color=CARD2)
     seg.set(LANG.upper())
     seg.pack(side="right", padx=(10, 0))
+
+    def on_theme(label):
+        """Zmena temy: ulozi sa a okno sa vytvori znova (farby widgetov sa nastavuju pri vytvoreni)."""
+        global THEME
+        new = "red" if label == tr("th_red") else "blue"
+        if new == THEME:
+            return
+        if state["busy"] or test["run"]:
+            say(tr("th_busy"))
+            theme_seg.set(tr("th_" + THEME))
+            return
+        THEME = new
+        save_config()
+        restart["yes"] = True
+        on_close()
+
+    theme_seg = ctk.CTkSegmentedButton(head, values=[tr("th_blue"), tr("th_red")], command=on_theme,
+                                       selected_color=SEL, selected_hover_color=SEL, text_color=TXT,
+                                       unselected_color=CARD2)
+    theme_seg.pack(side="right", padx=(10, 0))
+
+    def theme_texts():
+        theme_seg.configure(values=[tr("th_blue"), tr("th_red")])
+        theme_seg.set(tr("th_" + THEME))
     pill = ctk.CTkLabel(head, text="", font=(FONT, 12), fg_color=CARD, corner_radius=12, padx=12, pady=4)
     pill.pack(side="right")
     texts.append(lambda: pill.configure(text=tr("admin_yes") if is_admin() else tr("admin_no"),
@@ -1394,8 +1524,8 @@ def run_gui():
         tabs[tab_state["cur"]].pack(fill="x", after=tab_seg)
 
     tab_seg = ctk.CTkSegmentedButton(left, values=[tr("tab_core"), tr("tab_soc")], command=show_tab,
-                                     selected_color="#2a7fb0",
-                                     selected_hover_color="#2a7fb0", text_color=TXT, unselected_color=CARD2)
+                                     selected_color=SEL,
+                                     selected_hover_color=SEL, text_color=TXT, unselected_color=CARD2)
     tab_seg.pack(fill="x", pady=(0, 2))
 
     def tab_texts():
@@ -1504,7 +1634,7 @@ def run_gui():
     live_t = ctk.CTkLabel(right, text="", font=(FONT, 15, "bold"), text_color=TXT)
     live_t.pack(anchor="w", padx=16, pady=(14, 2))
     texts.append(lambda: live_t.configure(text=tr("live")))
-    sparks = {"temp": Spark(right, "#ff8a65"), "clk": Spark(right, ACC), "pw": Spark(right, GOOD), "volt": Spark(right, WARN, "{:.3f}")}
+    sparks = {"temp": Spark(right, SP_TEMP), "clk": Spark(right, SP_CLK), "pw": Spark(right, GOOD), "volt": Spark(right, WARN, "{:.3f}")}
     for k, (tk_, unit) in {"temp": ("l_temp", "°C"), "clk": ("l_clk", "MHz"), "pw": ("l_pw", "W"), "volt": ("l_volt", "V")}.items():
         sparks[k].title_key, sparks[k].unit = tk_, unit
         sparks[k].pack(fill="x", padx=14, pady=2)
@@ -1532,10 +1662,11 @@ def run_gui():
     for slot in SLOTS:
         r = ctk.CTkFrame(prof, fg_color="transparent")
         r.pack(fill="x", padx=10, pady=2)
-        nm = ctk.CTkLabel(r, text="", font=(FONT, 12), text_color=TXT, width=86, anchor="w")
+        nm = ctk.CTkLabel(r, text="", font=(FONT, 12), text_color=TXT, anchor="w")
         nm.pack(side="left")
-        vl = ctk.CTkLabel(r, text="", font=(FONT, 12), text_color=DIM, anchor="w", justify="left")
-        vl.pack(side="left", padx=4)
+        # hodnoty pod nazvom na celu sirku stlpca (vedla tlacidiel sa lamali do 4 riadkov)
+        vl = ctk.CTkLabel(prof, text="", font=(FONT, 11), text_color=DIM, anchor="w", justify="left")
+        vl.pack(fill="x", padx=12, pady=(0, 4))
         sv = ctk.CTkButton(r, text="", width=62, height=24, corner_radius=12, fg_color=CARD, hover_color=ACC_D,
                            command=lambda s_=slot: save_slot(s_))
         sv.pack(side="right", padx=(4, 0))
@@ -1552,7 +1683,7 @@ def run_gui():
         for s_, lb in slot_lbl.items():
             p_ = profiles.get(s_)
             lb.configure(text=(f'{p_["mv"]} mV · {p_["pl"]} W · {p_["clk"]} MHz'
-                               + (f'\nSoC {p_["soc"]} mV / {p_.get("socclk", "–")} MHz · mem {p_.get("mem", "–")}'
+                               + (f'\nSoC {p_["soc"]} mV / {p_.get("socclk", "–")} MHz · mem {p_.get("mem", "–")} MHz'
                                   if p_.get("soc") is not None else "")) if p_ else tr("slot_empty"))
     texts.append(refresh_profiles)
 
@@ -1570,8 +1701,8 @@ def run_gui():
     dur_lbl = ctk.CTkLabel(ctl, text="", font=(FONT, 12), text_color=DIM)
     dur_lbl.grid(row=0, column=4, sticky="e", padx=(0, 6), pady=(12, 4))
     texts.append(lambda: dur_lbl.configure(text=tr("test_dur")))
-    dur = ctk.CTkSegmentedButton(ctl, values=["3", "5", "10", "20"], width=160, selected_color="#2a7fb0",
-                                 selected_hover_color="#2a7fb0", text_color=TXT, unselected_color=CARD2)
+    dur = ctk.CTkSegmentedButton(ctl, values=["3", "5", "10", "20"], width=160, selected_color=SEL,
+                                 selected_hover_color=SEL, text_color=TXT, unselected_color=CARD2)
     dur.set("5")
     dur.grid(row=0, column=5, sticky="e", padx=(0, 16), pady=(12, 4))
     test_lbl = ctk.CTkLabel(ctl, text="", font=(FONT, 12, "bold"), text_color=ACC)
@@ -1907,9 +2038,9 @@ def run_gui():
         if not DEMO:
             subprocess.Popen(["explorer", str(DIR)])
 
-    gpu_btns.append(mkbtn(0, "b_apply", do_apply, fg_color=ACC, text_color="#04141c", hover_color="#7fd3ff"))
+    gpu_btns.append(mkbtn(0, "b_apply", do_apply, fg_color=ACC, text_color=ACC_T, hover_color=ACC_HOV))
     test_btn = ctk.CTkButton(ctl, text="", command=do_test, height=36, corner_radius=18, font=(FONT, 13, "bold"),
-                             fg_color=ACC_D, hover_color="#2a7fb0")
+                             fg_color=ACC_D, hover_color=SEL)
     test_btn.grid(row=2, column=1, padx=6, pady=(4, 14), sticky="ew")
     gpu_btns.append(mkbtn(2, "b_restore", do_restore, fg_color=CARD2, hover_color=ACC_D))
     gpu_btns.append(mkbtn(3, "b_factory", do_factory, fg_color=CARD2, hover_color=ACC_D))
@@ -1935,6 +2066,11 @@ def run_gui():
                                 gauges[k_].set(v_, True)
                     elif m[0] == "confirm":
                         app.after(STABLE_SECS * 1000, lambda t=m[1]: check_stable(t))
+                    elif m[0] == "tray_show":
+                        from_tray()
+                    elif m[0] == "tray_quit":
+                        on_close()
+                        return
                 else:
                     box.insert("end", m + "\n")
                     box.see("end")
@@ -1950,7 +2086,39 @@ def run_gui():
             s.push(data.get(k) if data else None)
         if test["run"] and data:
             test["samples"].append(dict(data))
+        if tray_state["hidden"]:                    # tooltip ikony v tray = aktualne hodnoty
+            tip = "GPU Undervolt"
+            if data:
+                tip += "".join(f" · {fm.format(data[k])} {u}" for k, fm, u in
+                               (("temp", "{:.0f}", "°C"), ("clk", "{:.0f}", "MHz"), ("pw", "{:.0f}", "W")) if k in data)
+            tray.title(tip)
         app.after(1000, poll)
+
+    tray, tray_state = Tray(q, "GPU Undervolt", ICON + ".png"), {"hidden": False, "warned": False}
+
+    def to_tray(event=None):
+        """Minimalizacia -> okno sa schova, ostane ikona v oblasti oznameni."""
+        if event is not None and event.widget is not app:
+            return
+        if tray_state["hidden"] or app.state() != "iconic":
+            return
+        if not tray.show(tr("tray_open"), tr("tray_quit")):
+            if not tray_state["warned"]:
+                tray_state["warned"] = True
+                say(tr("tray_none"))
+            return
+        tray_state["hidden"] = True
+        app.withdraw()
+
+    def from_tray():
+        tray_state["hidden"] = False
+        tray.hide()
+        app.deiconify()
+        app.state("normal")
+        app.lift()
+        app.focus_force()
+
+    app.bind("<Unmap>", to_tray)
 
     def on_close():
         # normalne zatvorenie okna = system nespadol; ak od uplatnenia nebol TDR, profil sa potvrdi
@@ -1961,6 +2129,7 @@ def run_gui():
                     clear_pending()
             except Exception:  # noqa: BLE001
                 pass
+        tray.stop()
         app.destroy()
 
     app.protocol("WM_DELETE_WINDOW", on_close)
@@ -1992,9 +2161,12 @@ def run_gui():
         NOTICE.unlink()
     except FileNotFoundError:
         pass
+    texts.append(theme_texts)
+    retext()
     pump()
     poll()
     app.mainloop()
+    return restart["yes"]
 
 
 if __name__ == "__main__":
@@ -2008,4 +2180,5 @@ if __name__ == "__main__":
     if "--agent" in sys.argv or "--apply-profile" in sys.argv:   # --apply-profile = uloha zo starsej verzie
         run_agent()
     else:
-        run_gui()
+        while run_gui():                                          # True = zmena temy -> okno znova
+            pass
