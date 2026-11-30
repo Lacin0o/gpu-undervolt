@@ -1,7 +1,7 @@
 # GPU Undervolt / OC (Radeon Pro 5500M, A2141, Boot Camp)
 
 Windowed tool (SK/EN switch) for undervolt, power limit and max clock of the Radeon Pro 5500M
-with the [project-falcon](https://github.com/icywire/project-falcon) driver. Okienkovy nastroj (SK/EN).
+with the [project-falcon](https://github.com/icywire/project-falcon) driver.
 
 ![preview](docs/preview_en.png)
 
