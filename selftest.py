@@ -291,7 +291,8 @@ assert set(g.THEMES) == {"blue", "red"} and all(set(t) == set(g.THEME_KEYS) for 
 for t in g.THEMES.values():
     assert g.asset(t["ICON"] + ".ico").exists() and g.asset(t["ICON"] + ".png").exists()
 g.apply_theme("red")
-assert g.ACC == "#ff3b45" and g.ICON == "icon_red" and g.AMB == "#fbbf24" and g.GOOD == "#4ade80"
+assert g.ACC == "#ff4d4f" and g.ICON == "icon_red" and g.AMB == "#fbbf24" and g.GOOD == "#4ade80"
+assert g.BG == g.THEMES["blue"]["BG"] and g.SEL == "#c42b31"                     # paleta ako WMF: meni sa len akcent
 g.apply_theme("blue")
 assert g.ACC == "#4cc2ff"
 g.THEME, g.LANG = "red", "en"
@@ -303,6 +304,28 @@ g.CONFIG.write_text('{"lang": "sk", "theme": "zelena"}')
 g.load_config()
 assert g.THEME == "red" and g.LANG == "sk"                                       # neznama tema sa ignoruje
 g.THEME = "blue"
+
+# vyhladene kreslenie (Pillow): spravne rozmery, hladke hrany, prstenec vybranej bodky
+try:
+    import PIL  # noqa: F401
+    have_pil = True
+except ImportError:
+    have_pil = False
+if have_pil:
+    im = g.render_gauge(300, 60, "#1a1d23", [(18, 282, 32, "#2e333f"), (18, 150, 32, "#4cc2ff")], [18, 150, 282],
+                        "#8b93a1", (200, 32, "#e8eaed"), (120, 32, "#4ade80"), (150, 32, 9, "#4cc2ff", "#111317"))
+    assert im.size == (300, 60) and im.mode == "RGB"
+    assert im.getpixel((150, 32)) == (0x4c, 0xc2, 0xff)                           # stred gulicky
+    edge = {im.getpixel((150 + 9, 32 + dy)) for dy in range(-4, 5)}               # okraj gulicky: medzifarby
+    assert len(edge) > 2, edge
+    sp = g.render_spark(200, 72, [(6, 60), (100, 20), (194, 40)], "#4cc2ff", "#1a1d23")
+    assert sp.size == (200, 72) and sp.getpixel((100, 70)) != (0x1a, 0x1d, 0x23)   # prechod pod ciarou
+    assert sp.getpixel((100, 5)) == (0x1a, 0x1d, 0x23)                             # nad ciarou pozadie
+    assert g.render_spark(200, 72, [], "#4cc2ff", "#1a1d23").getpixel((100, 36)) == (0x1a, 0x1d, 0x23)
+    dot = g.render_dot(24, "#ff4d4f", "#232731", ring="#ffffff")
+    assert dot.getpixel((12, 12)) == (0xff, 0x4d, 0x4f) and dot.getpixel((12, 2))[0] > 200   # stred + prstenec
+    px = g.render_dot(24, "#ff4d4f", "#232731").getpixel((12, 2))                 # bez prstenca: pozadie (+- prekmit)
+    assert all(abs(a_ - b_) <= 4 for a_, b_ in zip(px, (0x23, 0x27, 0x31))), px
 
 g.LANG = "en"
 assert "calibrated" in g.tr("e_mv", mv=835)

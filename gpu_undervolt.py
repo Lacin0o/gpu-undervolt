@@ -1,5 +1,5 @@
 """
-GPU Undervolt / OC v0.9 - Radeon Pro 5500M (A2141, Boot Camp, driver project-falcon)
+GPU Undervolt / OC v0.10 - Radeon Pro 5500M (A2141, Boot Camp, driver project-falcon)
 
 Edits only power-play-table fields verified from register exports:
   GFX voltage (238/246/254 + linked field 590), power limit (494, 510), GFX max clock (816).
@@ -97,6 +97,8 @@ STR = {
         "warn_soclow": "⚠ Napätie SoC {soc} mV je pod odporúčanými 800 mV pri takte SoC {socclk} MHz – over testom stability (prejaví sa skôr blikaním obrazu alebo chybami pamäte).",
         "warn_mem": "⚠ OC pamäte {mem} MHz: sleduj artefakty a blikanie obrazu; test stability odhalí len pád ovládača, nie chyby pamäte. Pri problémoch vráť 736/750 MHz alebo zvýš napätie SoC.", "cap_reg": "Register vrátený na odporúčané (tabuľka z MPT nebola aktívna).",
         "admin_yes": "● správca", "admin_no": "● bez práv správcu",
+        "pill_admin": "správca", "pill_noadmin": "bez práv správcu", "pill_ac": "Adaptér", "pill_bat": "Batéria",
+        "pill_power_unk": "Napájanie ?", "mode_wait": "● zisťujem grafiku…",
         "sub": "Odporúčané: {rmv} mV · {rpl} W · {rclk} MHz   |   Stock (VBIOS, strop SMU): {smv} mV · {spl} W · {sclk} MHz   |   Vybrané: {mv} mV · {pl} W · {clk} MHz",
         "p_mv": "Napätie GFX", "p_pl": "Power limit", "p_clk": "Max takt GFX", "p_soc": "Napätie SoC",
         "g_stock": "stock", "g_rec": "odporúčané",
@@ -195,6 +197,8 @@ STR = {
         "warn_soclow": "⚠ SoC voltage {soc} mV is below the recommended 800 mV at SoC clock {socclk} MHz – verify with a stability test (problems show as screen flicker or memory errors rather than a crash).",
         "warn_mem": "⚠ Memory OC {mem} MHz: watch for artifacts and flicker; the stability test only catches driver crashes, not memory errors. If in doubt go back to 736/750 MHz or raise the SoC voltage.", "cap_reg": "Registry reset to recommended (the MPT table was not active).",
         "admin_yes": "● admin", "admin_no": "● not admin",
+        "pill_admin": "admin", "pill_noadmin": "not admin", "pill_ac": "AC power", "pill_bat": "Battery",
+        "pill_power_unk": "Power ?", "mode_wait": "● detecting graphics…",
         "sub": "Recommended: {rmv} mV · {rpl} W · {rclk} MHz   |   Stock (VBIOS, SMU cap): {smv} mV · {spl} W · {sclk} MHz   |   Selected: {mv} mV · {pl} W · {clk} MHz",
         "p_mv": "GFX voltage", "p_pl": "Power limit", "p_clk": "GFX max clock", "p_soc": "SoC voltage",
         "g_stock": "stock", "g_rec": "recommended",
@@ -295,6 +299,7 @@ def detect_lang():
 
 
 THEME = "blue"
+_GEOM = {"g": None}   # poloha a velkost okna pri zmene temy (okno sa vytvori znova na tom istom mieste)
 
 
 def load_config():
@@ -1238,6 +1243,68 @@ class Live:
         return self.hw.read()
 
 
+def _rgb(c):
+    return tuple(int(c[i:i + 2], 16) for i in (1, 3, 5))
+
+
+def render_gauge(w, h, bg, segs, ticks, tick_col, stock, rec, knob, ss=3):
+    """Obrazok posuvnika s vyhladenymi hranami (Tk Canvas antialiasing nema).
+    segs = [(x1, x2, y, farba)] zaoblene pruhy 6 px; ticks = [x]; stock = (x, y, farba); rec = (x, y, farba);
+    knob = (x, y, polomer, vypln, obrys). Kreslenie v ss-nasobnom rozliseni a zmensenie = hladke kruhy a hrany."""
+    from PIL import Image, ImageDraw
+    W, H = max(int(w), 1) * ss, max(int(h), 1) * ss
+    im = Image.new("RGB", (W, H), _rgb(bg))
+    d = ImageDraw.Draw(im)
+    for x1, x2, y, col in segs:
+        if x2 > x1:
+            d.rounded_rectangle([(x1 - 3) * ss, (y - 3) * ss, (x2 + 3) * ss, (y + 3) * ss], radius=3 * ss, fill=_rgb(col))
+    for tx in ticks:
+        d.line([(tx * ss, (segs[0][2] - 6) * ss), (tx * ss, (segs[0][2] + 6) * ss)], fill=_rgb(tick_col), width=ss)
+    if stock:
+        sx, sy, sc = stock
+        d.rounded_rectangle([(sx - 1) * ss, (sy - 12) * ss, (sx + 1) * ss, (sy + 12) * ss], radius=ss, fill=_rgb(sc))
+    if rec:
+        bx, by, bc = rec
+        d.polygon([((bx - 5) * ss, (by + 12) * ss), ((bx + 5) * ss, (by + 12) * ss), (bx * ss, (by + 5) * ss)], fill=_rgb(bc))
+    kx, ky, r, fill, outline = knob
+    d.ellipse([(kx - r - 3) * ss, (ky - r - 3) * ss, (kx + r + 3) * ss, (ky + r + 3) * ss], fill=_rgb(outline))
+    d.ellipse([(kx - r) * ss, (ky - r) * ss, (kx + r) * ss, (ky + r) * ss], fill=_rgb(fill))
+    return im.resize((max(int(w), 1), max(int(h), 1)), Image.LANCZOS)
+
+
+def render_spark(w, h, pts, color, bg, ss=3):
+    """Graf zivej hodnoty: vyhladena ciara + jemny prechod pod nou. pts = [(x, y)] v pixeloch."""
+    from PIL import Image, ImageDraw
+    W, H = max(int(w), 1) * ss, max(int(h), 1) * ss
+    base = Image.new("RGB", (W, H), _rgb(bg))
+    if len(pts) >= 2:
+        P = [(x * ss, y * ss) for x, y in pts]
+        mask = Image.new("L", (W, H), 0)
+        ImageDraw.Draw(mask).polygon(P + [(P[-1][0], H), (P[0][0], H)], fill=255)
+        top = min(y for _, y in P)
+        grad = Image.new("L", (1, H), 0)
+        for yy in range(H):                                  # 22 % pri ciare -> 0 % dole
+            grad.putpixel((0, yy), int(56 * max(0.0, 1 - (yy - top) / max(H - top, 1))) if yy >= top else 0)
+        alpha = Image.composite(grad.resize((W, H)), Image.new("L", (W, H), 0), mask)
+        base.paste(Image.new("RGB", (W, H), _rgb(color)), (0, 0), alpha)
+        ImageDraw.Draw(base).line(P, fill=_rgb(color), width=2 * ss, joint="curve")
+    return base.resize((max(int(w), 1), max(int(h), 1)), Image.LANCZOS)
+
+
+def render_dot(size, color, bg, ring=None, ss=4):
+    """Bodka prepinaca temy (ako WMF): farebny kruh, vybrana ma biely prstenec."""
+    from PIL import Image, ImageDraw
+    S = size * ss
+    im = Image.new("RGB", (S, S), _rgb(bg))
+    d = ImageDraw.Draw(im)
+    c = S / 2
+    if ring:
+        d.ellipse([c - 10 * ss, c - 10 * ss, c + 10 * ss, c + 10 * ss], fill=_rgb(ring))
+        d.ellipse([c - 8.5 * ss, c - 8.5 * ss, c + 8.5 * ss, c + 8.5 * ss], fill=_rgb(bg))
+    d.ellipse([c - 7 * ss, c - 7 * ss, c + 7 * ss, c + 7 * ss], fill=_rgb(color))
+    return im.resize((size, size), Image.LANCZOS)
+
+
 def asset(name):
     """Subor z priecinka assets - pri behu zo zdrojakov aj v zabalenom .exe (PyInstaller --add-data)."""
     return Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parent)) / "assets" / name
@@ -1292,16 +1359,17 @@ class Tray:
 
 
 # ---------------------------------------------------------------- GUI
-# Temy: oranzova (riziko/OC) a zelena (odporucane) su v oboch rovnake, aby varovanie ostalo odlisitelne od akcentu.
+# Temy (paleta zhodna s WMF Control): zaklad je rovnaky, meni sa akcent. Oranzova (riziko/OC) a zelena
+# (odporucane) su v oboch rovnake, aby varovanie ostalo odlisitelne od akcentu.
 THEMES = {
     "blue": dict(BG="#111317", CARD="#1a1d23", CARD2="#232731", TXT="#e8eaed", DIM="#8b93a1", ACC="#4cc2ff",
                  ACC_D="#1f5a78", ACC_T="#04141c", ACC_HOV="#7fd3ff", SEL="#2a7fb0", SP_TEMP="#ff8a65", SP_CLK="#4cc2ff",
                  ICON="icon"),
-    "red": dict(BG="#121011", CARD="#1d191a", CARD2="#2a2324", TXT="#f1eceb", DIM="#a1918f", ACC="#ff3b45",
-                ACC_D="#6e1a20", ACC_T="#ffffff", ACC_HOV="#ff6a71", SEL="#c8202b", SP_TEMP="#ffa36c", SP_CLK="#ff5c63",
+    "red": dict(BG="#111317", CARD="#1a1d23", CARD2="#232731", TXT="#e8eaed", DIM="#8b93a1", ACC="#ff4d4f",
+                ACC_D="#6e1d22", ACC_T="#ffffff", ACC_HOV="#ff7476", SEL="#c42b31", SP_TEMP="#ff8a65", SP_CLK="#ff4d4f",
                 ICON="icon_red"),
 }
-AMB, AMB_D, GOOD, WARN = "#fbbf24", "#6b5418", "#4ade80", "#fbbf24"
+AMB, AMB_D, GOOD, WARN, TRACK = "#fbbf24", "#6b5418", "#4ade80", "#fbbf24", "#2e333f"
 FONT = "Segoe UI"
 
 
@@ -1326,17 +1394,31 @@ def run_gui():
     apply_theme(THEME)
     restart = {"yes": False}
 
+    try:
+        from PIL import ImageTk
+        pil_ok = True
+    except Exception:  # noqa: BLE001
+        ImageTk, pil_ok = None, False
+
     class Gauge(tk.Canvas):
-        """Posuvnik: povolene hodnoty (znacky), stock z VBIOS, odporucana hodnota a aktualna volba."""
+        """Posuvnik: povolene hodnoty (znacky), stock z VBIOS, odporucana hodnota a aktualna volba.
+        Drah + gulicka su vyhladeny obrazok (Pillow); pri tahani sa prekresli len obrazok a viac udalosti
+        sa zluci do jedneho prekreslenia (after_idle). Texty (stock/odporucane/min/max) sa kreslia len pri zmene
+        velkosti alebo jazyka."""
 
         def __init__(self, master, get_vals, rec, stock):
             super().__init__(master, height=60, bg=CARD, highlightthickness=0, cursor="hand2")
             self.get_vals, self.rec, self.stock = get_vals, rec, stock
             self.warn = max(rec, stock)   # nad touto hodnotou je riziko (oranzova)
             self.value, self.on_change = rec, None
+            self.hot = self.drag = self._pending = False
+            self._photo = self._img = None
             self.bind("<Configure>", lambda e: self.draw())
-            self.bind("<Button-1>", self._mouse)
+            self.bind("<Button-1>", self._press)
             self.bind("<B1-Motion>", self._mouse)
+            self.bind("<ButtonRelease-1>", self._release)
+            self.bind("<Enter>", lambda e: self._hover(True))
+            self.bind("<Leave>", lambda e: self._hover(False))
 
         def _span(self):
             return max(self.winfo_width(), 60) - 36
@@ -1353,21 +1435,91 @@ def run_gui():
             lo, hi = self.lo, self.hi
             return 18 + (v - lo) / max(hi - lo, 1) * self._span()
 
+        def _press(self, e):
+            self.drag = True
+            self._mouse(e)
+
+        def _release(self, e):
+            self.drag = False
+            self.redraw()
+
+        def _hover(self, on):
+            self.hot = on
+            self.redraw()
+
         def _mouse(self, e):
             lo, hi = self.lo, self.hi
             v = lo + (e.x - 18) / self._span() * (hi - lo)
             self.set(min(self.get_vals(), key=lambda a: abs(a - v)), True)
 
         def set(self, v, notify=False):
+            changed = v != self.value
             self.value = v
-            self.draw()
-            if notify and self.on_change:
+            self.redraw()
+            if notify and changed and self.on_change:
                 self.on_change()
 
+        def redraw(self):
+            """Zlucene prekreslenie: rychle tahanie = jedno prekreslenie za cyklus udalosti."""
+            if not self._pending:
+                self._pending = True
+                self.after_idle(self._render)
+
+        def _render(self):
+            self._pending = False
+            if not pil_ok:
+                self._draw_plain()
+                return
+            vals, y, w = sorted(self.get_vals()), 32, max(self.winfo_width(), 60)
+            lo_v, hi_v = vals[0], vals[-1]
+            oc = self.value > self.warn
+            segs = [(self.x(self.lo), self.x(self.hi), y, TRACK),
+                    (self.x(lo_v), self.x(min(self.warn, hi_v)), y, ACC_D)]
+            if hi_v > self.warn:
+                segs.append((self.x(self.warn), self.x(hi_v), y, AMB_D))
+            segs.append((self.x(self.lo), self.x(self.value), y, AMB if oc else ACC))
+            r = 11 if (self.hot or self.drag) else 9
+            img = render_gauge(w, 60, CARD, segs, [self.x(a) for a in vals] if len(vals) <= 40 else [], DIM,
+                               (self.x(self.stock), y, TXT), (self.x(self.rec), y, GOOD),
+                               (self.x(self.value), y, r, AMB if oc else ACC, BG))
+            self._photo = ImageTk.PhotoImage(img, master=self)
+            if self._img is None:
+                self._img = self.create_image(0, 0, image=self._photo, anchor="nw")
+                self.tag_lower(self._img)
+            else:
+                self.itemconfig(self._img, image=self._photo)
+
+        def _texts(self):
+            self.delete("txt")
+            vals, y, w = sorted(self.get_vals()), 32, self.winfo_width()
+            lo_v, hi_v = vals[0], vals[-1]
+            side = lambda xx, base: base + ("w" if xx < 60 else "e" if xx > w - 60 else "")  # noqa: E731
+            xl, xh, sx, bx = self.x(lo_v), self.x(hi_v), self.x(self.stock), self.x(self.rec)
+            self.create_text(sx, y - 20, text=f"{tr('g_stock')} {self.stock}", fill=TXT, font=(FONT, 9),
+                             anchor=side(sx, "s"), tags="txt")
+            self.create_text(bx, y + 14, text=f"{tr('g_rec')} {self.rec}", fill=GOOD, font=(FONT, 9),
+                             anchor=side(bx, "n"), tags="txt")
+            # min / max na krajoch: dole, ak tam nie je popis "odporucane", inak hore, ak tam nie je "stock"
+            for xe, val, anc in ((xl, f"{tr('g_min')} {lo_v}", "w"), (xh, f"{tr('g_max')} {hi_v}", "e")):
+                if abs(bx - xe) > 95:
+                    self.create_text(xe, y + 14, text=val, fill=DIM, font=(FONT, 9), anchor="n" + anc, tags="txt")
+                elif abs(sx - xe) > 95:
+                    self.create_text(xe, y - 20, text=val, fill=DIM, font=(FONT, 9), anchor="s" + anc, tags="txt")
+
         def draw(self):
+            """Uplne prekreslenie (zmena velkosti, jazyka)."""
+            if not pil_ok:
+                self._draw_plain()
+                return
+            self._render()
+            self._texts()
+
+        def _draw_plain(self):
+            """Zalozne kreslenie bez Pillow (Tk Canvas, bez vyhladzovania)."""
             self.delete("all")
+            self._img = None
             vals, y = sorted(self.get_vals()), 32
-            self.create_line(self.x(self.lo), y, self.x(self.hi), y, fill=CARD2, width=6, capstyle="round")
+            self.create_line(self.x(self.lo), y, self.x(self.hi), y, fill=TRACK, width=6, capstyle="round")
             lo_v, hi_v = vals[0], vals[-1]
             self.create_line(self.x(lo_v), y, self.x(min(self.warn, hi_v)), y, fill=ACC_D, width=6, capstyle="round")
             if hi_v > self.warn:
@@ -1377,31 +1529,19 @@ def run_gui():
                     self.create_line(self.x(a), y - 6, self.x(a), y + 6, fill=DIM, width=1)
             oc = self.value > self.warn
             self.create_line(self.x(self.lo), y, self.x(self.value), y, fill=AMB if oc else ACC, width=6, capstyle="round")
-            w = self.winfo_width()
-            side = lambda xx, base: base + ("w" if xx < 60 else "e" if xx > w - 60 else "")  # noqa: E731
-            xl, xh = self.x(lo_v), self.x(hi_v)
-            sx = self.x(self.stock)
+            sx, bx = self.x(self.stock), self.x(self.rec)
             self.create_line(sx, y - 12, sx, y + 12, fill=TXT, width=2)
-            self.create_text(sx, y - 20, text=f"{tr('g_stock')} {self.stock}", fill=TXT, font=(FONT, 9),
-                             anchor=side(sx, "s"))
-            bx = self.x(self.rec)
             self.create_polygon(bx - 5, y + 12, bx + 5, y + 12, bx, y + 5, fill=GOOD, outline="")
-            self.create_text(bx, y + 14, text=f"{tr('g_rec')} {self.rec}", fill=GOOD, font=(FONT, 9),
-                             anchor=side(bx, "n"))
-            # min / max na krajoch: dole, ak tam nie je popis "odporucane", inak hore, ak tam nie je "stock"
-            for xe, val, anc in ((xl, f"{tr('g_min')} {lo_v}", "w"), (xh, f"{tr('g_max')} {hi_v}", "e")):
-                if abs(bx - xe) > 95:
-                    self.create_text(xe, y + 14, text=val, fill=DIM, font=(FONT, 9), anchor="n" + anc)
-                elif abs(sx - xe) > 95:
-                    self.create_text(xe, y - 20, text=val, fill=DIM, font=(FONT, 9), anchor="s" + anc)
-            vx = self.x(self.value)
-            self.create_oval(vx - 9, y - 9, vx + 9, y + 9, fill=AMB if oc else ACC, outline=BG, width=3)
+            self._texts()
+            vx, r = self.x(self.value), 11 if (self.hot or self.drag) else 9
+            self.create_oval(vx - r, y - r, vx + r, y + r, fill=AMB if oc else ACC, outline=BG, width=3)
 
     class Spark(tk.Canvas):
         def __init__(self, master, color, fmt="{:.0f}"):
             super().__init__(master, height=72, bg=CARD, highlightthickness=0)
             self.title_key, self.unit, self.color, self.fmt = "", "", color, fmt
             self.vals = deque(maxlen=120)
+            self._photo = None
             self.bind("<Configure>", lambda e: self.draw())
 
         def push(self, v):
@@ -1412,26 +1552,35 @@ def run_gui():
         def draw(self):
             self.delete("all")
             w, h = max(self.winfo_width(), 80), 72
+            pts = []
+            if self.vals:
+                lo, hi = min(self.vals), max(self.vals)
+                if hi - lo < 1e-6:
+                    lo, hi = lo - 1, hi + 1
+                n = len(self.vals)
+                pts = [(6 + i * (w - 12) / max(n - 1, 1), h - 6 - (v - lo) / (hi - lo) * (h - 34))
+                       for i, v in enumerate(self.vals)]
+            if pil_ok:
+                self._photo = ImageTk.PhotoImage(render_spark(w, h, pts, self.color, CARD), master=self)
+                self.create_image(0, 0, image=self._photo, anchor="nw")
+            elif len(pts) >= 2:
+                self.create_line(*[c for p_ in pts for c in p_], fill=self.color, width=2, smooth=True)
             self.create_text(4, 4, text=tr(self.title_key), fill=DIM, font=(FONT, 10), anchor="nw")
-            if not self.vals:
-                self.create_text(w - 4, 4, text="–", fill=DIM, font=(FONT, 16, "bold"), anchor="ne")
-                return
-            self.create_text(w - 4, 2, text=f"{self.fmt.format(self.vals[-1])} {self.unit}", fill=TXT,
-                             font=(FONT, 16, "bold"), anchor="ne")
-            lo, hi = min(self.vals), max(self.vals)
-            if hi - lo < 1e-6:
-                lo, hi = lo - 1, hi + 1
-            n, pts = len(self.vals), []
-            for i, v in enumerate(self.vals):
-                pts += [6 + i * (w - 12) / max(n - 1, 1), h - 6 - (v - lo) / (hi - lo) * (h - 34)]
-            if len(pts) >= 4:
-                self.create_line(*pts, fill=self.color, width=2, smooth=True)
+            val = f"{self.fmt.format(self.vals[-1])} {self.unit}" if self.vals else "–"
+            self.create_text(w - 4, 2, text=val, fill=TXT if self.vals else DIM, font=(FONT, 16, "bold"), anchor="ne")
 
     key = find_gpu_key()
     gui_lock = hold_mutex(GUI_MUTEX)   # noqa: F841  agent na pozadi pocas otvoreneho okna nic nerobi
-    mode = display_mode() if key is not None else None
-    gpu_locked = mode == "igpu"        # t2-gmux rezim 3/4: Radeon vypnuty, nesmie sa zapinat
     q, live = queue.Queue(), Live()
+    # rezim grafiky (t2-gmux) zistuje PowerShell 1-2 s -> na pozadi; kym nie je znamy, tlacidla co restartuju
+    # Radeon su zamknute (rezim 3/4 = Radeon vypnuty, nesmie sa zapinat)
+    mode_st = {"m": None, "known": key is None}
+
+    def gpu_locked():
+        return not mode_st["known"] or mode_st["m"] == "igpu"
+
+    if key is not None:
+        threading.Thread(target=lambda: q.put(("mode", display_mode())), daemon=True).start()
     calib = load_calib()
     ctk.set_appearance_mode("dark")
     if sys.platform == "win32" and not DEMO:
@@ -1440,6 +1589,7 @@ def run_gui():
         except Exception:  # noqa: BLE001
             pass
     app = ctk.CTk(fg_color=BG)
+    app.withdraw()                  # okno sa ukaze az hotove (bez blikania pri skladani)
     app.title("GPU Undervolt")
 
     def set_icon():
@@ -1449,7 +1599,7 @@ def run_gui():
             log(f"ikona okna: {e}")
     set_icon()
     app.after(300, set_icon)        # customtkinter po ~200 ms nastavuje vlastnu ikonu
-    app.geometry("1040x940")
+    app.geometry(_GEOM.get("g") or "1040x940")
     app.minsize(1000, 900)
     texts = []  # funkcie, ktore po zmene jazyka znova nastavia texty
 
@@ -1468,42 +1618,84 @@ def run_gui():
         save_config()
         retext()
 
-    seg = ctk.CTkSegmentedButton(head, values=["SK", "EN"], command=on_lang, width=90, selected_color=SEL,
-                                 selected_hover_color=SEL, text_color=TXT, unselected_color=CARD2)
+    seg = ctk.CTkSegmentedButton(head, values=["EN", "SK"], command=on_lang, width=96, height=30, corner_radius=10,
+                                 fg_color=CARD2, selected_color=SEL, selected_hover_color=SEL, text_color=TXT,
+                                 unselected_color=CARD2, unselected_hover_color=TRACK, font=(FONT, 13))
     seg.set(LANG.upper())
-    seg.pack(side="right", padx=(10, 0))
+    seg.pack(side="right", padx=(8, 0))
 
-    def on_theme(label):
-        """Zmena temy: ulozi sa a okno sa vytvori znova (farby widgetov sa nastavuju pri vytvoreni)."""
+    def on_theme(new):
+        """Zmena temy: ulozi sa a okno sa vytvori znova na tom istom mieste (farby sa nastavuju pri vytvoreni)."""
         global THEME
-        new = "red" if label == tr("th_red") else "blue"
         if new == THEME:
             return
         if state["busy"] or test["run"]:
             say(tr("th_busy"))
-            theme_seg.set(tr("th_" + THEME))
             return
         THEME = new
         save_config()
+        _GEOM["g"] = app.geometry()
         restart["yes"] = True
         on_close()
 
-    theme_seg = ctk.CTkSegmentedButton(head, values=[tr("th_blue"), tr("th_red")], command=on_theme,
-                                       selected_color=SEL, selected_hover_color=SEL, text_color=TXT,
-                                       unselected_color=CARD2)
-    theme_seg.pack(side="right", padx=(10, 0))
+    # prepinac temy ako vo WMF: dve farebne bodky, vybrana s bielym prstencom
+    dots_fr = ctk.CTkFrame(head, fg_color=CARD2, corner_radius=10)
+    dots_fr.pack(side="right", padx=(8, 0))
+    dots = {}
 
-    def theme_texts():
-        theme_seg.configure(values=[tr("th_blue"), tr("th_red")])
-        theme_seg.set(tr("th_" + THEME))
-    pill = ctk.CTkLabel(head, text="", font=(FONT, 12), fg_color=CARD, corner_radius=12, padx=12, pady=4)
-    pill.pack(side="right")
-    texts.append(lambda: pill.configure(text=tr("admin_yes") if is_admin() else tr("admin_no"),
-                                        text_color=GOOD if is_admin() else WARN))
-    mpill = ctk.CTkLabel(head, text="", font=(FONT, 12), fg_color=CARD, corner_radius=12, padx=12, pady=4)
-    mpill.pack(side="right", padx=(0, 8))
-    texts.append(lambda: mpill.configure(text=tr("mode_" + (mode or "unk")),
-                                         text_color=WARN if mode in ("igpu", None) else ACC if mode == "hybrid" else DIM))
+    def draw_dots(hover=None):
+        for th, c in dots.items():
+            ring = "#ffffff" if th == THEME else TRACK if th == hover else None
+            c.delete("all")
+            if pil_ok:
+                c.img = ImageTk.PhotoImage(render_dot(24, THEMES[th]["ACC"], CARD2, ring), master=c)
+                c.create_image(0, 0, image=c.img, anchor="nw")
+            else:
+                if ring:
+                    c.create_oval(2, 2, 22, 22, fill=ring, outline="")
+                    c.create_oval(3.5, 3.5, 20.5, 20.5, fill=CARD2, outline="")
+                c.create_oval(5, 5, 19, 19, fill=THEMES[th]["ACC"], outline="")
+
+    for th in ("red", "blue"):
+        c = tk.Canvas(dots_fr, width=24, height=24, bg=CARD2, highlightthickness=0, cursor="hand2")
+        c.pack(side="left", padx=(6 if th == "red" else 2, 6 if th == "blue" else 2), pady=4)
+        c.bind("<Button-1>", lambda e, t_=th: on_theme(t_))
+        c.bind("<Enter>", lambda e, t_=th: draw_dots(t_))
+        c.bind("<Leave>", lambda e: draw_dots())
+        dots[th] = c
+    draw_dots()
+
+    def make_pill():
+        """Pilulka ako vo WMF: text a farebna bodka za nim."""
+        fr = ctk.CTkFrame(head, fg_color=CARD, corner_radius=12)
+        fr.pack(side="right", padx=(8, 0))
+        lb = ctk.CTkLabel(fr, text="", font=(FONT, 13), text_color=TXT, height=26)
+        lb.pack(side="left", padx=(12, 5))
+        dt = ctk.CTkLabel(fr, text="●", font=(FONT, 11), text_color=GOOD, height=26)
+        dt.pack(side="left", padx=(0, 11))
+        return lb, dt
+
+    adm_lb, adm_dt = make_pill()
+    texts.append(lambda: (adm_lb.configure(text=tr("pill_admin") if is_admin() else tr("pill_noadmin")),
+                          adm_dt.configure(text_color=GOOD if is_admin() else WARN)))
+    pw_lb, pw_dt = make_pill()
+    pw_pill = {"src": "?"}
+
+    def power_pill(src):
+        if src == pw_pill["src"]:
+            return
+        pw_pill["src"] = src
+        pw_lb.configure(text=tr("pill_ac") if src == "ac" else tr("pill_bat") if src == "battery" else tr("pill_power_unk"))
+        pw_dt.configure(text_color=GOOD if src == "ac" else WARN)
+    texts.append(lambda: (pw_pill.update(src="?"), power_pill(power_source())))
+    md_lb, md_dt = make_pill()
+
+    def mode_pill():
+        m = mode_st["m"]
+        key_ = "mode_wait" if not mode_st["known"] else "mode_" + (m or "unk")
+        md_lb.configure(text=tr(key_).lstrip("● "))
+        md_dt.configure(text_color=DIM if not mode_st["known"] else WARN if m in ("igpu", None) else ACC if m == "hybrid" else GOOD)
+    texts.append(mode_pill)
     sub = ctk.CTkLabel(app, text="", font=(FONT, 12), text_color=DIM)
     sub.pack(anchor="w", padx=24)
 
@@ -1513,20 +1705,24 @@ def run_gui():
     body.columnconfigure(1, weight=2)
     left = ctk.CTkFrame(body, fg_color="transparent")
     left.grid(row=0, column=0, sticky="nsew", padx=6)
-    tabs = {"core": ctk.CTkFrame(left, fg_color="transparent"), "soc": ctk.CTkFrame(left, fg_color="transparent")}
+    tab_box = ctk.CTkFrame(left, fg_color="transparent")
+    tabs = {"core": ctk.CTkFrame(tab_box, fg_color="transparent"), "soc": ctk.CTkFrame(tab_box, fg_color="transparent")}
+    tab_box.columnconfigure(0, weight=1)
+    for fr in tabs.values():
+        fr.grid(row=0, column=0, sticky="nsew")
     tab_state = {"cur": "core"}
 
     def show_tab(label=None):
+        """Obe zalozky su vytvorene naraz v tej istej bunke - prepnutie len vytiahne jednu navrch."""
         if label is not None:
             tab_state["cur"] = "core" if label == tr("tab_core") else "soc"
-        for k_, fr in tabs.items():
-            fr.pack_forget()
-        tabs[tab_state["cur"]].pack(fill="x", after=tab_seg)
+        tabs[tab_state["cur"]].tkraise()
 
     tab_seg = ctk.CTkSegmentedButton(left, values=[tr("tab_core"), tr("tab_soc")], command=show_tab,
                                      selected_color=SEL,
                                      selected_hover_color=SEL, text_color=TXT, unselected_color=CARD2)
     tab_seg.pack(fill="x", pady=(0, 2))
+    tab_box.pack(fill="x")
 
     def tab_texts():
         tab_seg.configure(values=[tr("tab_core"), tr("tab_soc")])
@@ -1567,7 +1763,7 @@ def run_gui():
         delta.pack(fill="x", padx=18, pady=(0, 6))
         gauges[k] = g
 
-        def upd():
+        def upd(full=True):
             v = g.value
             name.configure(text=tr("p_" + k))
             risky = is_risky(v, rec[k], STOCK_EFF[k])
@@ -1575,8 +1771,9 @@ def run_gui():
             d = v - STOCK_EFF[k]
             txt = tr("delta", d=d, u=unit, p=d / STOCK_EFF[k] * 100) + (tr("oc_tag") if risky else "")
             delta.configure(text=txt, text_color=WARN if risky else GOOD if d < 0 else DIM)
-            g.draw()
-        g.on_change = lambda: (upd(), refresh_sub())
+            if full:
+                g.draw()
+        g.on_change = lambda: (upd(False), refresh_sub())
         texts.append(upd)
         texts.append(refresh_sub)
 
@@ -1641,7 +1838,7 @@ def run_gui():
         texts.append(sparks[k].draw)
     hwlab = ctk.CTkLabel(right, text="", font=(FONT, 11), text_color=DIM, wraplength=330, justify="left")
     hwlab.pack(anchor="w", padx=16, pady=(2, 12))
-    hw_state = {"k": "hw_igpu" if gpu_locked else "hw_none"}
+    hw_state = {"k": "hw_none"}
     texts.append(lambda: hwlab.configure(text=tr(hw_state["k"])))
 
     # --- profily siet / bateria
@@ -1731,9 +1928,9 @@ def run_gui():
 
     def refresh_buttons():
         for bt in btns:
-            locked = state["busy"] or test["run"] or no_card or (gpu_locked and bt in gpu_btns)
+            locked = state["busy"] or test["run"] or no_card or (gpu_locked() and bt in gpu_btns)
             bt.configure(state="disabled" if locked else "normal")
-        test_btn.configure(state="disabled" if state["busy"] and not test["run"] or no_card or gpu_locked else "normal",
+        test_btn.configure(state="disabled" if state["busy"] and not test["run"] or no_card or gpu_locked() else "normal",
                            text=tr("b_test_stop") if test["run"] else tr("b_test"))
 
     def busy(on):
@@ -1927,7 +2124,7 @@ def run_gui():
                 t0 = time.time()
                 test["samples"] = []
                 say(tr("test_start", mv=mv, pl=pl, clk=clk, m=secs // 60))
-                if mode == "hybrid":
+                if mode_st["m"] == "hybrid":
                     say(tr("test_hybrid"))
                 end, result, last = t0 + secs, "pass", 0.0
                 while time.time() < end:
@@ -1961,7 +2158,7 @@ def run_gui():
                     say(tr("test_pass", mv=mv, pl=pl, clk=clk, m=secs // 60, sum=sum_txt))
                     if summ["loaded"] is False:
                         say(tr("test_noload"))
-                        if mode == "hybrid":
+                        if mode_st["m"] == "hybrid":
                             say(tr("test_hybrid"))
                     elif summ["loaded"] is None:
                         say(tr("test_unknown"))
@@ -2009,6 +2206,7 @@ def run_gui():
 
     def power_tick():
         src = power_source()
+        power_pill(src)
         pw_lbl.configure(text=tr("pw_now", src=tr("src_" + src) if src else tr("src_unk")))
         if src is None or src == pw["src"]:
             pw["cand"] = None
@@ -2018,7 +2216,7 @@ def run_gui():
             return
         if time.time() - pw["since"] < SWITCH_DEBOUNCE:
             return
-        if not profiles["auto"] or no_card or gpu_locked:
+        if not profiles["auto"] or no_card or gpu_locked():
             pw["src"], pw["cand"] = src, None
             return
         if state["busy"] or test["run"]:
@@ -2060,6 +2258,13 @@ def run_gui():
                         test_lbl.configure(text=m[1])
                     elif m[0] == "profiles":
                         refresh_profiles()
+                    elif m[0] == "mode":                # rezim grafiky zisteny na pozadi
+                        mode_st.update(m=m[1], known=True)
+                        log(f"rezim grafiky: {m[1]}")
+                        mode_pill()
+                        refresh_buttons()
+                        if m[1] == "igpu":
+                            say(tr("igpu_lock"))
                     elif m[0] == "factory":             # posuvniky na to, co je teraz aktivne
                         for k_, v_ in STOCK_EFF.items():
                             if v_ in gauges[k_].get_vals():
@@ -2080,7 +2285,7 @@ def run_gui():
 
     def poll():
         power_tick()
-        data, hw_state["k"] = (None, "hw_igpu") if gpu_locked else live.read()
+        data, hw_state["k"] = (None, "hw_igpu") if mode_st["m"] == "igpu" else live.read()
         hwlab.configure(text=tr(hw_state["k"]))
         for k, s in sparks.items():
             s.push(data.get(k) if data else None)
@@ -2142,8 +2347,6 @@ def run_gui():
         say(tr("load_fail", e=load_err))
     if not is_admin():
         say(tr("no_admin"))
-    if gpu_locked:
-        say(tr("igpu_lock"))
     if no_card:
         say(tr("no_gpu"))
     else:
@@ -2161,10 +2364,12 @@ def run_gui():
         NOTICE.unlink()
     except FileNotFoundError:
         pass
-    texts.append(theme_texts)
     retext()
     pump()
     poll()
+    app.update_idletasks()
+    app.deiconify()                 # hotove okno naraz
+    app.lift()
     app.mainloop()
     return restart["yes"]
 

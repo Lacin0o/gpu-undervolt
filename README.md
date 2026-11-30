@@ -6,7 +6,7 @@
 
 <p align="center">
   <b>Undervolt, underclock and overclock for the Radeon Pro 5500M in the MacBook Pro 16" 2019 (A2141) under Boot Camp</b><br>
-  one window instead of MorePowerTool + registry exports · SK / EN · blue / red theme
+  one window instead of MorePowerTool + registry exports · EN / SK · blue / red theme
 </p>
 
 <p align="center">
@@ -55,7 +55,8 @@ the table (*Restore factory*) always brings back the original BIOS behaviour.
 | 📥 **Import from MPT** | change values in MorePowerTool, *Write SPPT*, press *Import* - sliders take them over, the registry is reset automatically; unknown bytes are listed instead of silently imported |
 | 🛟 **Safety nets** | temporary mode, crash protection for apply-at-login, driver-change check, *Restore factory*, `original.reg` for Safe Mode |
 | 🖥️ **t2-gmux aware** | detects Radeon-only / Intel + Radeon / Intel-only; never powers on a switched-off Radeon |
-| 🗂️ **Tray + themes** | minimizing hides the window to the tray (tooltip with live values); blue or red theme |
+| 🗂️ **Tray + themes** | minimizing hides the window to the tray (tooltip with live values); blue or red accent (same palette as WMF Control) |
+| ✨ **Smooth UI** | anti-aliased sliders and charts (Pillow), only the changed part is redrawn, fast drags are merged into one redraw; the window appears fully built |
 | 📏 **A/B measurement** | `measure_ab.bat` records idle + load before and after a change and compares them |
 
 ## Screenshots
@@ -65,7 +66,7 @@ the table (*Restore factory*) always brings back the original BIOS behaviour.
     <td width="50%"><img src="docs/screenshot_soc.png" alt="SoC & memory tab"><br>
       <sub><b>SoC & memory</b> - memory OC in amber, stability test running, warning in the log</sub></td>
     <td width="50%"><img src="docs/screenshot_red.png" alt="Red theme"><br>
-      <sub><b>Red theme</b> - <i>Blue / Red</i> switch next to <i>SK / EN</i>; amber (risk) and green (recommended) stay the same</sub></td>
+      <sub><b>Red theme</b> - two colour dots next to <i>EN / SK</i>; amber (risk) and green (recommended) stay the same</sub></td>
   </tr>
   <tr>
     <td colspan="2" align="center"><img src="docs/tray.png" width="560" alt="Tray"><br>
@@ -73,7 +74,7 @@ the table (*Restore factory*) always brings back the original BIOS behaviour.
   </tr>
 </table>
 
-<sub>Screenshots are UI previews of v0.9 rendered from the app's layout, texts and colours
+<sub>Screenshots are UI previews of v0.10 rendered from the app's layout, texts and colours
 (`docs/mockup/`); the values shown are examples.</sub>
 
 ## Values and limits
@@ -229,7 +230,7 @@ build_exe.bat
 ```
 installs `requirements.txt` + PyInstaller and builds `dist\GpuUndervolt.exe` with the icon, the assets and the tray
 backend (`--icon assets\icon.ico --add-data "assets;assets" --hidden-import pystray._win32`). The same runs in
-GitHub Actions; `git tag v0.9.0 && git push origin v0.9.0` publishes a Release.
+GitHub Actions; `git tag v0.10.0 && git push origin v0.10.0` publishes a Release.
 
 ## Slovensky
 
@@ -243,7 +244,7 @@ do BIOS-u**, *Obnoviť továrenské* vždy vráti pôvodný stav.
 - import z MorePowerTool, meranie pred/po (`measure_ab.bat`), podpora t2-gmux-uefi, ikona v lište, modrá / červená téma
 
 Spustenie: `pip install -r requirements.txt`, potom `python gpu_undervolt.py` (ako správca) alebo hotové `.exe`
-z GitHub Actions. Jazyk aj tému prepneš v hlavičke okna.
+z GitHub Actions. Jazyk (EN / SK) aj tému (farebné bodky) prepneš v hlavičke okna.
 
 ---
 

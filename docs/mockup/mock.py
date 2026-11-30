@@ -1,5 +1,5 @@
 """Nahlad okna (docs/screenshot_*.png): python mock.py blue|red core|soc out.html, potom headless Chrome
-   --window-size=1040,940 --screenshot. Rozlozenie, texty a farby podla gpu_undervolt.py (v0.9)."""
+   --window-size=1040,940 --screenshot. Rozlozenie, texty a farby podla gpu_undervolt.py (v0.10)."""
 import math
 import sys
 
@@ -7,9 +7,9 @@ THEMES = {
     "blue": dict(BG="#111317", CARD="#1a1d23", CARD2="#232731", TXT="#e8eaed", DIM="#8b93a1", ACC="#4cc2ff",
                  ACC_D="#1f5a78", ACC_T="#04141c", ACC_H="#2a7fb0", AMB="#fbbf24", AMB_D="#6b5418", GOOD="#4ade80",
                  SP_TEMP="#ff8a65", SP_CLK="#4cc2ff", SP_PW="#4ade80", SP_V="#fbbf24"),
-    "red": dict(BG="#121011", CARD="#1d191a", CARD2="#2a2324", TXT="#f1eceb", DIM="#a1918f", ACC="#ff3b45",
-                ACC_D="#6e1a20", ACC_T="#ffffff", ACC_H="#c8202b", AMB="#fbbf24", AMB_D="#6b5418", GOOD="#4ade80",
-                SP_TEMP="#ffa36c", SP_CLK="#ff5c63", SP_PW="#4ade80", SP_V="#fbbf24"),
+    "red": dict(BG="#111317", CARD="#1a1d23", CARD2="#232731", TXT="#e8eaed", DIM="#8b93a1", ACC="#ff4d4f",
+                ACC_D="#6e1d22", ACC_T="#ffffff", ACC_H="#c42b31", AMB="#fbbf24", AMB_D="#6b5418", GOOD="#4ade80",
+                SP_TEMP="#ff8a65", SP_CLK="#ff4d4f", SP_PW="#4ade80", SP_V="#fbbf24"),
 }
 
 
@@ -25,7 +25,7 @@ def gauge(t, w, vals, rec, stock, value, step_ticks=False):
     anc = {"s": ("middle", y - 20), "sw": ("start", y - 20), "se": ("end", y - 20),
            "n": ("middle", y + 23), "nw": ("start", y + 23), "ne": ("end", y + 23)}
     o = [f'<svg width="{w}" height="60" xmlns="http://www.w3.org/2000/svg" font-family="Segoe UI, Inter, sans-serif">',
-         f'<line x1="{x(lo)}" y1="{y}" x2="{x(hi)}" y2="{y}" stroke="{t["CARD2"]}" stroke-width="6" stroke-linecap="round"/>',
+         f'<line x1="{x(lo)}" y1="{y}" x2="{x(hi)}" y2="{y}" stroke="#2e333f" stroke-width="6" stroke-linecap="round"/>',
          f'<line x1="{x(min(vals))}" y1="{y}" x2="{x(min(warn, max(vals)))}" y2="{y}" stroke="{t["ACC_D"]}" stroke-width="6" stroke-linecap="round"/>']
     if max(vals) > warn:
         o.append(f'<line x1="{x(warn)}" y1="{y}" x2="{x(max(vals))}" y2="{y}" stroke="{t["AMB_D"]}" stroke-width="6" stroke-linecap="round"/>')
@@ -81,7 +81,9 @@ def spark(t, title, value, color, seed, amp, base, n=120):
 
 
 def page(t, tab, log, test_label="", test_running=False, title_suffix=""):
-    THEME_LABEL = "Red" if t is THEMES["red"] else "Blue"
+    sel = "red" if t is THEMES["red"] else "blue"
+    dots = "".join(f'<b class="dot{" on" if k == sel else ""}" style="--c:{c}"></b>'
+                   for k, c in (("red", "#ff4d4f"), ("blue", "#4cc2ff")))
     if tab == "core":
         cards = (card(t, "GFX voltage", "mV", list(range(700, 1051, 5)), 810, 950, 800)
                  + card(t, "Power limit", "W", list(range(20, 71)), 45, 50, 45)
@@ -98,9 +100,14 @@ def page(t, tab, log, test_label="", test_running=False, title_suffix=""):
     body {{ margin:0; background:{t["BG"]}; color:{t["TXT"]}; font-family:"Segoe UI", Inter, sans-serif; width:1040px; }}
     .head {{ display:flex; align-items:center; padding:18px 22px 6px; }}
     .title {{ font-size:30px; font-weight:700; flex:1; letter-spacing:-0.2px; }}
-    .pill {{ background:{t["CARD"]}; border-radius:12px; padding:5px 13px; font-size:14px; margin-left:8px; }}
-    .segs {{ display:inline-flex; background:{t["CARD2"]}; border-radius:7px; padding:2px; margin-left:10px; }}
-    .seg {{ padding:4px 11px; font-size:14px; border-radius:6px; color:{t["TXT"]}; }}
+    .pill {{ background:{t["CARD"]}; border-radius:12px; padding:5px 12px; font-size:14px; margin-left:8px; }}
+    .pill i {{ font-style:normal; font-size:11px; margin-left:4px; }}
+    .dots {{ display:inline-flex; gap:4px; background:{t["CARD2"]}; border-radius:10px; padding:4px 6px; margin-left:8px; }}
+    .dot {{ width:22px; height:22px; border-radius:50%; position:relative; display:inline-block; }}
+    .dot:after {{ content:""; position:absolute; left:4px; top:4px; width:14px; height:14px; border-radius:50%; background:var(--c); }}
+    .dot.on {{ box-shadow: inset 0 0 0 1.5px #fff; }}
+    .segs {{ display:inline-flex; background:{t["CARD2"]}; border-radius:10px; padding:3px; margin-left:8px; }}
+    .seg {{ padding:4px 12px; font-size:14px; border-radius:8px; color:{t["TXT"]}; }}
     .seg.on {{ background:{t["ACC_H"]}; color:#fff; }}
     .sub {{ color:{t["DIM"]}; font-size:13.5px; padding:0 24px; }}
     .body {{ display:flex; gap:12px; padding:8px 22px; }}
@@ -137,8 +144,9 @@ def page(t, tab, log, test_label="", test_running=False, title_suffix=""):
             font-family:Consolas, "DejaVu Sans Mono", monospace; font-size:12px; color:{t["DIM"]}; line-height:1.45; }}
     </style></head><body>
     <div class="head"><span class="title">Radeon Pro 5500M{title_suffix}</span>
-      <span class="pill" style="color:{t["DIM"]}">● Radeon only</span><span class="pill" style="color:{t["GOOD"]}">● admin</span>
-      <span class="segs">{seg(["Blue", "Red"], THEME_LABEL)}</span><span class="segs">{seg(["SK", "EN"], "EN")}</span></div>
+      <span class="pill">Radeon only <i style="color:{t["GOOD"]}">●</i></span><span class="pill">AC power <i style="color:{t["GOOD"]}">●</i></span>
+      <span class="pill">admin <i style="color:{t["GOOD"]}">●</i></span>
+      <span class="dots">{dots}</span><span class="segs">{seg(["EN", "SK"], "EN")}</span></div>
     <div class="sub">Recommended: 810 mV · 45 W · 1400 MHz &nbsp; | &nbsp; Stock (VBIOS, SMU cap): 950 mV · 50 W · 1450 MHz &nbsp; | &nbsp; Selected: 800 mV · 45 W · 1400 MHz</div>
     <div class="body"><div class="left">
       <div class="tabs">{seg(["GFX core", "SoC &amp; memory"], "GFX core" if tab == "core" else "SoC &amp; memory")}</div>
