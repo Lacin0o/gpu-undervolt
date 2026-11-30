@@ -1,10 +1,14 @@
 """
-GPU Undervolt / OC v0.6 - Radeon Pro 5500M (A2141, Boot Camp, driver project-falcon)
+GPU Undervolt / OC v0.7.4 - Radeon Pro 5500M (A2141, Boot Camp, driver project-falcon)
 
 Edits only power-play-table fields verified from register exports:
   GFX voltage (238/246/254 + linked field 590), power limit (494, 510), GFX max clock (816).
 v0.5: amber only above factory AND recommended, presets from a real card, stability test (TDR watch),
-crash protection for apply-at-login, driver-change check, field-590 formula once >= 4 captured points confirm it.
+crash protection for apply-at-login, driver-change check, field-590 formula once >= 4 captured points confirm it
+(field 590 = voltage rounded to the 6.25 mV VID step, x4; 800 mV -> 3200 disproved the earlier 4*mV+10 guess).
+v0.7: GFX/SoC & memory tabs (SoC voltage, SoC clock, memory DPM3), GFX clock to 1665, min/max marks, presets
+      Performance/Recommended/Efficient/Quiet, import from MPT for all fields.
+v0.6.4: voltage up to 950 mV = factory SMU GFX cap (field 590; 592 = Max Voltage SoC, checked in MPT).
 v0.6: AC/battery profiles + background agent (--agent), t2-gmux-uefi aware (Radeon off in iGPU mode is never touched).
 "stock" = factory values from your VBIOS, "recommended" = the working state from project-falcon.
 Voltages other than 810/785 mV are only accepted after you capture them from MorePowerTool
@@ -36,19 +40,37 @@ VALUE = "PP_PhmSoftPowerPlayTable"
 TABLE_LEN = 1674
 V_OFFS, LINK_OFF = (238, 246, 254), 590
 PL_OFFS, CLK_OFF = (494, 510), 816
-ALLOWED_OFFS = set(V_OFFS) | {LINK_OFF} | set(PL_OFFS) | {CLK_OFF}
-MV_LO, MV_HI = 700, 900            # napatie akceptovane v appke (stock max vo VBIOS je 1050 mV)
-PL_MIN, PL_MAX = 20, 55            # stock 50 W (nizsi limit je bezpecny - len skor obmedzi takt)
-CLK_MIN, CLK_MAX, CLK_STEP = 700, 1500, 50    # stock 1450 MHz
-CALIB_DEFAULT = {810: 3250, 785: 3150}        # napatie (mV) -> hodnota pola 590 (overene)
+ALLOWED_OFFS = set(V_OFFS) | {LINK_OFF} | set(PL_OFFS) | {CLK_OFF} | {592, 880, 900}
+SOC_OFF = 592    # SMU MaxVoltageSoc (Q2 = mV*4): stock 4200 = 1050 mV, odporucane 3200 = 800 mV (overene v MPT).
+                 # 586/588 = Min GFX/SoC 700 mV, 590 = Max GFX. SoC je samostatna vetva (pamat, zbernica, displej).
+SOC_MIN, SOC_MAX, SOC_STEP = 700, 1050, 25   # krok 25 mV = presne 4 kroky regulatora 6.25 mV (bez zaokruhlovania)
+# takty z MPT (zalozka Frequency), overene porovnanim stock BIOS / odporucany stav:
+SOCCLK_OFF = 880   # SoC Maximum (MHz): stock 1267, falcon 900 (preto staci SoC 800 mV)
+MEM_OFF = 900      # Memory DPM 3 = max takt pamate (MHz): stock 750, falcon 736; Overdrive limit pamate 950 (bajt 258)
+MEM_DPM2_OFF = 898  # Memory DPM 2 (736) - DPM 3 nesmie byt nizsie
+SOCCLK_MIN, SOCCLK_MAX = 600, 1267                # nad stock sa nejde (SoC OC nema prinos)
+MEM_MAX = 950
+MV_LO, MV_HI = 700, 1050           # 950 mV = tovarensky strop GFX pre SMU (pole 590); 955-1050 = OC (oranzova),
+                                   # 1050 mV = hranica nastavenia vo VBIOS (MPT Maximum Voltage GFX)
+PL_MIN, PL_MAX = 20, 70            # stock 50 W; 51-70 W = OC (oranzova). Pri 1050 mV/1650 MHz odhad ~70 W - viac
+                                   # nema ucinok, len odstrani ochranu (chladenie spolocne s CPU, adapter 96 W)
+CLK_MIN, CLK_MAX, CLK_STEP = 700, 1665, 50    # stock 1450 MHz; 1500-1665 = OC (oranzova); 1665 = Overdrive limit vo VBIOS
+# napatie (mV) -> hodnota pola 590, zachytene z MPT na realnej karte; 790 -> 3150 potvrdilo zaokruhlenie na najblizsi
+# krok 6.25 mV, takze vzorec plati hned (vsetky napatia 700-950 mV po 5 mV bez dalsej kalibracie)
+CALIB_DEFAULT = {785: 3150, 790: 3150, 800: 3200, 810: 3250}
 DIR = Path.home() / "gpu_undervolt_backup"
 PROFILE, CALIB_FILE, CONFIG = DIR / "profile.json", DIR / "calibration.json", DIR / "config.json"
 PENDING, NOTICE, DRIVER_FILE, TESTS = DIR / "pending.json", DIR / "notice.json", DIR / "driver.json", DIR / "tests.json"
 STABLE_SECS = 180                  # po tolkych s bez padu ovladaca sa profil povazuje za stabilny
-LINK_A, LINK_B, FORMULA_MIN = 4, 10, 4   # hypoteza: pole 590 = 4*mV + 10 (Q2); plati az ked ju potvrdi >= 4 bodov
+VID_Q2, FORMULA_MIN = 25, 4   # pole 590 = napatie zaokruhlene na krok regulatora 6.25 mV, v Q2 (mV*4 -> krok 25)
+                              # vzorec plati az ked ho potvrdia >= 4 zachytene body
 # predvolby (kluc textu, mV, W, MHz); None = odporucany stav. Body Vykon/Usporny/Tichy su overene na realnej karte.
-PRESETS = (("pre_rec", None, None, None), ("pre_perf", 800, 45, 1400), ("pre_eco", 730, 30, 1000),
-           ("pre_quiet", 700, 20, 700))
+VERIFIED_SOC_MEM = (800, 900, 736)   # napatie SoC (mV), takt SoC (MHz), takt pamate (MHz) z project-falcon - overene
+# predvolby (kluc textu, GFX mV, W, MHz, SoC mV, SoC MHz, pamat MHz): kazda nastavi aj overene SoC a pamat,
+# lebo s nimi boli body Odporucany/Usporny/Tichy overene na realnej karte. Odporucany = presne odporucana
+# tabulka (810/45/1400, SoC 800/900, pamat 736). Vykon zatial neovereny.
+PRESETS = tuple((k, mv, pl, clk) + VERIFIED_SOC_MEM for k, mv, pl, clk in (
+    ("pre_perf", 850, 50, 1450), ("pre_rec", 810, 45, 1400), ("pre_eco", 730, 30, 1000), ("pre_quiet", 700, 20, 700)))
 TASK = "GpuUndervolt"
 
 STOCK_B64 = "eNrrYuNhYHzE+IqDgWGHFQNDLQMISDPAQSEDMmAEYi4gXsXKwPCZhYHBjgVCg/A7JgjNwgrBWswMOIEO0CADNBzPAKFNGCHyIIwLNAAxHxDLMRAGjWwILMWCSW8DulMEqC5MGIJTgOw8IGZC8jMMpxCJ0f0Kw3uYMGmQepD9ExghWBLINsLhF0lo+BOikQEwZhl2vz+92okN01x0PkivDdj/mQzTGIqhEBX8KQCGBdCd3kAIA0u5lnJ9AMIbfBkCDWARJrgc7wNfuz/3lu0tmaFuDxFvsAeJ8zxVseu5zWH30JXdnpGRBbs4UL1S5yT7vaYbbL6XKuxTN2ywl7V4bgsSN5ZOsT/xntcOpMermtn+1ppddiDxXbei7P/cc7Mr819n/yKL+YDhzENgc6oXxNrv5mews3Q9blvBvQSo74AdE5I7kQEucR3GVawvmHFDA8bPLKh8O5YNSBBdPp7hA+MDpndM6OImjCwo9uhg8LWYFZDgBUbK4CrWzyzvmOxYPgMhCysLqxbQRAYmZqD7fzOC4lWDy4MXBDuEJURB8AsjCIJCBKiOgREYWNGQhMbExBLIYIyScycwYkIuBhMOE44w4XgGBWZGBhyBjQe88Vlok3fguU2x3lGb4uQq2whLkz2Jhy/bEKt/ChCisNkYSAaM4PLHjSQ9pwm4ZSQDADjL0hU="   # tovarenska tabulka z VBIOS (zlib+base64)
@@ -65,10 +87,18 @@ STR = {
         "e_clk": "Takt: {lo}-{hi} MHz po {st} MHz.",
         "e_calib": "Tabuľka v registri nesedí s kalibráciou napätia.",
         "e_cap_range": "Napätie mimo {lo}-{hi} mV – zachytenie zrušené.",
-        "e_cap_other": "Tabuľka obsahuje aj iné zmeny než napätie/power limit/takt – zachytenie zrušené.",
+        "e_cap_other": "MPT zmenil aj bajty, ktoré appka nepozná ({offs}) – import zrušený. Pošli mi tento riadok.",
+        "cap_skip": "Mimo rozsahu appky, nenastavené: {what}.",
+        "e_soc": "Napätie SoC: {lo}-{hi} mV po {st} mV.",
+        "e_socclk": "Takt SoC: {lo}-{hi} MHz.", "e_mem": "Takt pamäte: {lo}-{hi} MHz.",
+        "p_socclk": "Max takt SoC", "p_mem": "Max takt pamäte", "tab_core": "Jadro GFX", "tab_soc": "SoC a pamäť",
+        "g_min": "min", "g_max": "max",
+        "warn_socclk": "⚠ Takt SoC {socclk} MHz je nad odporúčanými 900 MHz pri napätí SoC {soc} mV – to nie je overené (stock 1267 MHz beží pri 1050 mV). Pri blikaní alebo chybách zvýš napätie SoC.",
+        "warn_soclow": "⚠ Napätie SoC {soc} mV je pod odporúčanými 800 mV pri takte SoC {socclk} MHz – over testom stability (prejaví sa skôr blikaním obrazu alebo chybami pamäte).",
+        "warn_mem": "⚠ OC pamäte {mem} MHz: sleduj artefakty a blikanie obrazu; test stability odhalí len pád ovládača, nie chyby pamäte. Pri problémoch vráť 736/750 MHz alebo zvýš napätie SoC.", "cap_reg": "Register vrátený na odporúčané (tabuľka z MPT nebola aktívna).",
         "admin_yes": "● správca", "admin_no": "● bez práv správcu",
-        "sub": "Odporúčané: {rmv} mV · {rpl} W · {rclk} MHz   |   Stock (VBIOS): {smv} mV · {spl} W · {sclk} MHz   |   Vybrané: {mv} mV · {pl} W · {clk} MHz",
-        "p_mv": "Napätie GFX", "p_pl": "Power limit", "p_clk": "Max takt GFX",
+        "sub": "Odporúčané: {rmv} mV · {rpl} W · {rclk} MHz   |   Stock (VBIOS, strop SMU): {smv} mV · {spl} W · {sclk} MHz   |   Vybrané: {mv} mV · {pl} W · {clk} MHz",
+        "p_mv": "Napätie GFX", "p_pl": "Power limit", "p_clk": "Max takt GFX", "p_soc": "Napätie SoC",
         "g_stock": "stock", "g_rec": "odporúčané",
         "delta": "{d:+d} {u} oproti stock ({p:+.0f} %)", "oc_tag": "   ⚠ nad továrenské aj odporúčané (riziko)",
         "live": "Živé hodnoty", "l_temp": "Teplota GPU", "l_clk": "Takt GFX", "l_pw": "Príkon", "l_volt": "Napätie jadra",
@@ -96,15 +126,17 @@ STR = {
         "hw_igpu": "Radeon je vypnutý (t2-gmux režim iGPU) – živé hodnoty nie sú k dispozícii.",
         "test_hybrid": "Režim Intel + Radeon: benchmark musí bežať na Radeone – v Nastavenia → Systém → Obrazovka → Grafika mu nastav „Vysoký výkon“.",
 
-        "b_apply": "Použiť", "b_restore": "Obnoviť odporúčané", "b_stock": "Test: továrenské",
-        "b_folder": "Priečinok záloh", "b_capture": "Zachytiť z MPT",
-        "pre_lbl": "Predvoľby:", "pre_rec": "Odporúčané", "pre_perf": "Výkon", "pre_eco": "Úsporný", "pre_quiet": "Tichý",
-        "pre_note": "Výkon 1400 MHz/800 mV · Úsporný 1000 MHz/730 mV · Tichý 700 MHz/700 mV – overené na reálnej karte.",
+        "b_apply": "Použiť", "b_restore": "Obnoviť odporúčané", "b_factory": "Obnoviť továrenské",
+        "b_folder": "Priečinok záloh", "b_capture": "Načítať z MPT",
+        "pre_lbl": "Predvoľby:", "pre_rec": "Odporúčaný", "pre_perf": "Výkon", "pre_eco": "Úsporný", "pre_quiet": "Tichý",
+        "pre_note": "Výkon 1450 MHz/850 mV/50 W – neoverený, over testom stability · Odporúčaný 1400/810 · Úsporný 1000/730 · Tichý 700/700 – overené na reálnej karte. Každá predvoľba nastaví aj overené SoC 800 mV / 900 MHz a pamäť 736 MHz.",
         "pre_need": "Predvoľba {name}: {mv} mV ešte nie je kalibrované – zachyť ho cez MPT (takt a power limit sú nastavené).",
-        "f_on": "Napätie: vzorec pola 590 (4·mV+10) potvrdený na {n} bodoch – dostupné všetky hodnoty po 5 mV.",
-        "f_off": "Kalibrované napätia: {pts} mV. Ďalšie zachyť cez MPT (vzorec 4·mV+10 sa zapne po {need} bodoch, ak všetky sedia).",
-        "f_bad": "Kalibrované napätia: {pts} mV. Niektorý bod nesedí so vzorcom 4·mV+10 – používajú sa len zachytené hodnoty.",
-        "cap_f_yes": "✓ sedí so vzorcom 4·mV+10.", "cap_f_no": "✗ nesedí so vzorcom 4·mV+10 (očakávané {e}).",
+        "f_on": "Napätie: pole 590 = napätie zaokrúhlené na {r} krok 6,25 mV, potvrdené na {n} bodoch – dostupné všetky hodnoty po 5 mV.",
+        "f_part": "Napätie: vzorec (krok 6,25 mV) potvrdený na {n} bodoch, smer zaokrúhlenia ešte nie je istý – dostupné sú len napätia, kde na ňom nezáleží. Zachyť {next} mV a odomknú sa všetky.",
+        "f_off": "Kalibrované napätia: {pts} mV. Na odomknutie rozsahu 700–950 mV chýba ešte bodov: {left} – odporúčam zachytiť {next} mV.",
+        "f_bad": "Kalibrované napätia: {pts} mV. Niektorý bod nesedí so vzorcom (krok 6,25 mV) – používajú sa len zachytené hodnoty.",
+        "r_ceil": "vyšší", "r_round": "najbližší",
+        "cap_f_yes": "✓ sedí so vzorcom (krok 6,25 mV).", "cap_f_no": "✗ nesedí so vzorcom (očakávané {e}).",
         "b_test": "Test stability", "b_test_stop": "Zastaviť test", "test_dur": "Dĺžka testu (min):",
         "test_start": "Test {mv} mV / {pl} W / {clk} MHz beží {m} min. Teraz spusti záťaž (hru alebo benchmark, napr. Unigine Superposition, 3DMark) a nechaj ju bežať.",
         "test_tick": "Test: zostáva {m}:{s:02d}{extra}",
@@ -123,18 +155,21 @@ STR = {
         "notice_tdr": "⚠ Profil {p} po prihlásení spôsobil pád ovládača (TDR) a bol vrátený na odporúčané.",
         "notice_drv": "⚠ Profil sa po prihlásení neuplatnil: zmenil sa ovládač ({old} → {new}).",
         "drv_changed": "⚠ Zmenil sa ovládač ({old} → {new}). Zálohy a odporúčané hodnoty sú z pôvodného – over ich. Úspešné „Použiť“ nový ovládač prijme.",
-        "help_cap": "Nové napätie (aj pre OC): v MPT nastav Max voltage GFX, daj Write SPPT, tu stlač „Zachytiť z MPT“ a hneď „Obnoviť odporúčané“.",
+        "help_cap": "Import z MPT: v MPT nastav napätie GFX, power limit alebo max. takt GFX, daj Write SPPT (bez reštartu) a tu stlač „Načítať z MPT“ – hodnoty sa načítajú do posuvníkov a register sa sám vráti na odporúčané.",
         "k_found": "Kľúč karty: {key}. Zálohy: {dir}", "demo": "   [DEMO – nič sa nezapisuje]",
         "no_admin": "Nespustené ako správca – zápis do registra nepôjde.", "no_gpu": "Karta 5500M sa v registri nenašla.",
         "load_fail": "Načítanie zlyhalo: {e}",
         "working": "… pracujem (obraz môže na pár sekúnd zablikať)",
-        "applied": "Použité {mv} mV / {pl} W / {clk} MHz ({mode}). Reštart GPU: {r}",
+        "applied": "Použité {mv} mV / {pl} W / {clk} MHz, SoC {soc} mV / {socclk} MHz, pamäť {mem} MHz ({mode}). Reštart GPU: {r}",
         "m_temp": "dočasne", "m_perm": "trvalo", "r_ok": "OK", "r_fail": "ZLYHAL (použi restart64-gpu.exe)",
-        "stock_done": "Továrenské hodnoty (SPPT zmazaná, potom vrátený základ). Reštart GPU: {r}. Po teste daj Použiť.",
+        "fac_title": "Obnoviť továrenské hodnoty",
+        "fac_text": "Zmaže vlastnú PowerPlay tabuľku z registra. Ovládač potom natrvalo (aj po reštarte) použije všetky hodnoty z pôvodného BIOS-u: napätia GFX a SoC, takty GFX, SoC a pamäte aj príkon.\n\nPokračovať?",
+        "fac_auto": "Pozor: uplatnenie profilu po prihlásení je zapnuté – pri ďalšom prihlásení sa profil znova uplatní. Ak chceš ostať na továrenských hodnotách, vypni ho.",
+        "fac_done": "Obnovené továrenské hodnoty z BIOS-u (vlastná tabuľka zmazaná, platí aj po reštarte). Reštart GPU: {r}",
         "restore_done": "Obnovený odporúčaný stav. Reštart GPU: {r}",
         "auto_on": "Uplatnenie po prihlásení: zapnuté ({r}). Agent sa spustí pri ďalšom prihlásení.", "auto_off": "Uplatnenie po prihlásení: vypnuté ({r})",
         "err": "Chyba: {e}",
-        "cap_ok": "Zachytené: {mv} mV → pole 590 = {v}. Teraz klikni „Obnoviť odporúčané“ (a vráť hodnoty v MPT).",
+        "cap_ok": "Načítané z MPT: {mv} mV / {pl} W / {clk} MHz, SoC {soc} mV / {socclk} MHz, pamäť {mem} MHz (pole 590 = {v}) – nastavené na posuvníkoch. Uplatníš ich tlačidlom Použiť alebo Test stability.",
         "oc_title": "Hodnoty nad továrenské",
         "oc_text": "Zvolil si hodnoty nad továrenské aj odporúčané (OC). Vyššie napätie/takt/príkon zvyšuje teplotu a môže spôsobiť pád ovládača.\n\nDočasný režim chráni pred sivou obrazovkou po reštarte, ale pád počas behu nie.\n\nPokračovať?",
     },
@@ -147,10 +182,18 @@ STR = {
         "e_clk": "Clock: {lo}-{hi} MHz in {st} MHz steps.",
         "e_calib": "The registry table does not match the voltage calibration.",
         "e_cap_range": "Voltage outside {lo}-{hi} mV - capture cancelled.",
-        "e_cap_other": "The table contains changes other than voltage/power limit/clock - capture cancelled.",
+        "e_cap_other": "MPT also changed bytes the app does not know ({offs}) – import cancelled. Please send me this line.",
+        "cap_skip": "Outside the app's range, not set: {what}.",
+        "e_soc": "SoC voltage: {lo}-{hi} mV in {st} mV steps.",
+        "e_socclk": "SoC clock: {lo}-{hi} MHz.", "e_mem": "Memory clock: {lo}-{hi} MHz.",
+        "p_socclk": "SoC max clock", "p_mem": "Memory max clock", "tab_core": "GFX core", "tab_soc": "SoC & memory",
+        "g_min": "min", "g_max": "max",
+        "warn_socclk": "⚠ SoC clock {socclk} MHz is above the recommended 900 MHz at SoC voltage {soc} mV – not verified (stock 1267 MHz runs at 1050 mV). Raise the SoC voltage if you see flicker or errors.",
+        "warn_soclow": "⚠ SoC voltage {soc} mV is below the recommended 800 mV at SoC clock {socclk} MHz – verify with a stability test (problems show as screen flicker or memory errors rather than a crash).",
+        "warn_mem": "⚠ Memory OC {mem} MHz: watch for artifacts and flicker; the stability test only catches driver crashes, not memory errors. If in doubt go back to 736/750 MHz or raise the SoC voltage.", "cap_reg": "Registry reset to recommended (the MPT table was not active).",
         "admin_yes": "● admin", "admin_no": "● not admin",
-        "sub": "Recommended: {rmv} mV · {rpl} W · {rclk} MHz   |   Stock (VBIOS): {smv} mV · {spl} W · {sclk} MHz   |   Selected: {mv} mV · {pl} W · {clk} MHz",
-        "p_mv": "GFX voltage", "p_pl": "Power limit", "p_clk": "GFX max clock",
+        "sub": "Recommended: {rmv} mV · {rpl} W · {rclk} MHz   |   Stock (VBIOS, SMU cap): {smv} mV · {spl} W · {sclk} MHz   |   Selected: {mv} mV · {pl} W · {clk} MHz",
+        "p_mv": "GFX voltage", "p_pl": "Power limit", "p_clk": "GFX max clock", "p_soc": "SoC voltage",
         "g_stock": "stock", "g_rec": "recommended",
         "delta": "{d:+d} {u} vs stock ({p:+.0f} %)", "oc_tag": "   ⚠ above factory and recommended (risk)",
         "live": "Live values", "l_temp": "GPU temperature", "l_clk": "GFX clock", "l_pw": "Power", "l_volt": "Core voltage",
@@ -178,15 +221,17 @@ STR = {
         "hw_igpu": "The Radeon is powered off (t2-gmux iGPU mode) – no live values.",
         "test_hybrid": "Intel + Radeon mode: the benchmark must run on the Radeon – set it to \"High performance\" in Settings → System → Display → Graphics.",
 
-        "b_apply": "Apply", "b_restore": "Restore recommended", "b_stock": "Test: factory (stock)",
-        "b_folder": "Backup folder", "b_capture": "Capture from MPT",
+        "b_apply": "Apply", "b_restore": "Restore recommended", "b_factory": "Restore factory",
+        "b_folder": "Backup folder", "b_capture": "Import from MPT",
         "pre_lbl": "Presets:", "pre_rec": "Recommended", "pre_perf": "Performance", "pre_eco": "Efficient", "pre_quiet": "Quiet",
-        "pre_note": "Performance 1400 MHz/800 mV · Efficient 1000 MHz/730 mV · Quiet 700 MHz/700 mV – verified on a real card.",
+        "pre_note": "Performance 1450 MHz/850 mV/50 W – not verified, run a stability test · Recommended 1400/810 · Efficient 1000/730 · Quiet 700/700 – verified on a real card. Every preset also sets the verified SoC 800 mV / 900 MHz and memory 736 MHz.",
         "pre_need": "Preset {name}: {mv} mV is not calibrated yet – capture it from MPT (clock and power limit are set).",
-        "f_on": "Voltage: field 590 formula (4·mV+10) confirmed by {n} points – every value in 5 mV steps is available.",
-        "f_off": "Calibrated voltages: {pts} mV. Capture more from MPT (the 4·mV+10 formula turns on after {need} points if all match).",
-        "f_bad": "Calibrated voltages: {pts} mV. A point does not match the 4·mV+10 formula – only captured values are used.",
-        "cap_f_yes": "✓ matches the 4·mV+10 formula.", "cap_f_no": "✗ does not match the 4·mV+10 formula (expected {e}).",
+        "f_on": "Voltage: field 590 = voltage rounded to the {r} 6.25 mV step, confirmed by {n} points – every value in 5 mV steps is available.",
+        "f_part": "Voltage: formula (6.25 mV step) confirmed by {n} points, rounding direction not certain yet – only voltages where it does not matter are available. Capture {next} mV to unlock all.",
+        "f_off": "Calibrated voltages: {pts} mV. Points still missing to unlock 700–950 mV: {left} – capture {next} mV next.",
+        "f_bad": "Calibrated voltages: {pts} mV. A point does not match the formula (6.25 mV step) – only captured values are used.",
+        "r_ceil": "next", "r_round": "nearest",
+        "cap_f_yes": "✓ matches the formula (6.25 mV step).", "cap_f_no": "✗ does not match the formula (expected {e}).",
         "b_test": "Stability test", "b_test_stop": "Stop test", "test_dur": "Test length (min):",
         "test_start": "Testing {mv} mV / {pl} W / {clk} MHz for {m} min. Start a load now (a game or benchmark, e.g. Unigine Superposition, 3DMark) and keep it running.",
         "test_tick": "Test: {m}:{s:02d} left{extra}",
@@ -205,18 +250,21 @@ STR = {
         "notice_tdr": "⚠ Profile {p} crashed the driver (TDR) after login and was reverted to recommended.",
         "notice_drv": "⚠ The profile was not applied at login: the driver changed ({old} → {new}).",
         "drv_changed": "⚠ The driver changed ({old} → {new}). Backups and recommended values come from the old one – check them. A successful \"Apply\" accepts the new driver.",
-        "help_cap": "New voltage (also for OC): set Max voltage GFX in MPT, click Write SPPT, press \"Capture from MPT\" here, then immediately \"Restore recommended\".",
+        "help_cap": "Import from MPT: set GFX voltage, power limit or GFX max clock in MPT, click Write SPPT (no restart) and press \"Import from MPT\" here – the values go to the sliders and the registry is reset to recommended automatically.",
         "k_found": "Card key: {key}. Backups: {dir}", "demo": "   [DEMO - nothing is written]",
         "no_admin": "Not running as admin - registry writes will fail.", "no_gpu": "5500M card not found in the registry.",
         "load_fail": "Loading failed: {e}",
         "working": "… working (the screen may flicker for a few seconds)",
-        "applied": "Applied {mv} mV / {pl} W / {clk} MHz ({mode}). GPU restart: {r}",
+        "applied": "Applied {mv} mV / {pl} W / {clk} MHz, SoC {soc} mV / {socclk} MHz, memory {mem} MHz ({mode}). GPU restart: {r}",
         "m_temp": "temporary", "m_perm": "permanent", "r_ok": "OK", "r_fail": "FAILED (use restart64-gpu.exe)",
-        "stock_done": "Factory values (SPPT deleted, then the original restored). GPU restart: {r}. Press Apply after the test.",
+        "fac_title": "Restore factory values",
+        "fac_text": "Deletes the custom PowerPlay table from the registry. The driver then permanently (also after a reboot) uses every value from the original BIOS: GFX and SoC voltage, GFX, SoC and memory clocks and the power limit.\n\nContinue?",
+        "fac_auto": "Note: apply at login is on – the profile will be applied again at the next login. Turn it off to stay on factory values.",
+        "fac_done": "Factory values from the BIOS restored (custom table deleted, also after a reboot). GPU restart: {r}",
         "restore_done": "Recommended state restored. GPU restart: {r}",
         "auto_on": "Apply at login: enabled ({r}). The agent starts at the next login.", "auto_off": "Apply at login: disabled ({r})",
         "err": "Error: {e}",
-        "cap_ok": "Captured: {mv} mV → field 590 = {v}. Now click \"Restore recommended\" (and revert the values in MPT).",
+        "cap_ok": "Imported from MPT: {mv} mV / {pl} W / {clk} MHz, SoC {soc} mV / {socclk} MHz, memory {mem} MHz (field 590 = {v}) – set on the sliders. Use Apply or Stability test to apply them.",
         "oc_title": "Values above factory",
         "oc_text": "You selected values above both the factory and the recommended ones (OC). Higher voltage/clock/power raises temperature and can crash the driver.\n\nTemporary mode protects against a grey screen after reboot, but not against a crash while running.\n\nContinue?",
     },
@@ -282,6 +330,37 @@ def read_fields(t):
 
 
 STOCK = read_fields(_unpack(STOCK_B64))
+# Polia 238/246/254 (MPT "Maximum Voltage GFX") maju vo VBIOS 1050 mV, ale SMU tabulka ma strop GFX 950 mV
+# (pole 590 = 3800, Q2). Pole 592 je "Maximum Voltage SoC" (stock 1050, odporucane 800) - overene v MPT.
+# Realny tovarensky strop napatia GFX je teda 950 mV; appka ho pouziva ako "stock" pre napatie.
+STOCK_SMU_MV = u16(_unpack(STOCK_B64), LINK_OFF) // 4
+STOCK_SOC_MV = u16(_unpack(STOCK_B64), SOC_OFF) // 4           # 1050
+STOCK_EFF = {**STOCK, "mv": STOCK_SMU_MV, "soc": STOCK_SOC_MV,
+             "socclk": u16(_unpack(STOCK_B64), SOCCLK_OFF), "mem": u16(_unpack(STOCK_B64), MEM_OFF)}   # 1267, 750
+
+
+def read_extra(t):
+    """Napatie SoC, takt SoC a max takt pamate z tabulky."""
+    return {"soc": read_soc(t), "socclk": u16(t, SOCCLK_OFF), "mem": u16(t, MEM_OFF)}
+
+
+def read_soc(t):
+    v = u16(t, SOC_OFF)
+    return v // 4 if v % 4 == 0 else v / 4
+
+
+def soc_values():
+    return list(range(SOC_MIN, SOC_MAX + 1, SOC_STEP))
+
+
+def socclk_values():
+    return sorted(set(range(SOCCLK_MIN, SOCCLK_MAX + 1, 25)) | {900, SOCCLK_MAX})      # ... 900 ... 1250, 1267
+
+
+def mem_values(base=None):
+    """Max takt pamate (DPM 3): od DPM 2 (736) po Overdrive limit 950; vzdy aj 736 a 750."""
+    lo = u16(base, MEM_DPM2_OFF) if base else 736
+    return sorted(v for v in {lo, 736, 750} | set(range(760, MEM_MAX + 1, 10)) if v >= lo)
 
 
 def pl_values():
@@ -289,7 +368,7 @@ def pl_values():
 
 
 def clk_values():
-    return list(range(CLK_MIN, CLK_MAX + 1, CLK_STEP))
+    return sorted(set(range(CLK_MIN, CLK_MAX + 1, CLK_STEP)) | {CLK_MAX})          # ... 1600, 1650, 1665
 
 
 def load_calib():
@@ -308,18 +387,54 @@ def save_calib(c):
     CALIB_FILE.write_text(json.dumps({str(k): v for k, v in sorted(c.items())}))
 
 
-def link_formula(mv):
-    return LINK_A * mv + LINK_B
+def link_ceil(mv):
+    """Napatie zaokruhlene NAHOR na krok 6.25 mV, v Q2 (810 -> 812.5 mV -> 3250)."""
+    return -(-mv * 4 // VID_Q2) * VID_Q2
+
+
+def link_round(mv):
+    """Napatie zaokruhlene na NAJBLIZSI krok 6.25 mV, v Q2."""
+    q, r = divmod(mv * 4, VID_Q2)
+    return (q + (1 if 2 * r >= VID_Q2 else 0)) * VID_Q2
+
+
+LINK_VARIANTS = (("ceil", link_ceil), ("round", link_round))
+
+
+def formula_variants(calib):
+    """Varianty zaokruhlenia, s ktorymi sedia vsetky zachytene body (810/785/800 sedia s oboma)."""
+    return [n for n, f in LINK_VARIANTS if all(v == f(m) for m, v in calib.items())]
+
+
+def link_formula(mv, calib=None):
+    """Hodnota pola 590 podla vzorca; None, ak sa mozne varianty pre toto napatie lisia."""
+    names = formula_variants(calib) if calib is not None else [n for n, _ in LINK_VARIANTS]
+    vals = {f(mv) for n, f in LINK_VARIANTS if n in names}
+    return vals.pop() if len(vals) == 1 else None
+
+
+def formula_expected(mv):
+    a, b = link_ceil(mv), link_round(mv)
+    return str(a) if a == b else f"{a} / {b}"
 
 
 def formula_verified(calib):
     """Vzorec sa pouzije len ak ho potvrdi aspon FORMULA_MIN zachytenych bodov a ziadny mu neodporuje."""
-    return len(calib) >= FORMULA_MIN and all(v == link_formula(m) for m, v in calib.items())
+    return len(calib) >= FORMULA_MIN and bool(formula_variants(calib))
+
+
+def next_capture(calib):
+    """Napatie, ktorego zachytenie najviac pomoze: rozhodne smer zaokruhlenia (ak este nie je isty)."""
+    undecided = len(formula_variants(calib)) == len(LINK_VARIANTS)
+    for m in (790, 795, 770, 745, 820, 760, 730):
+        if m not in calib and (not undecided or link_ceil(m) != link_round(m)):
+            return m
+    return None
 
 
 def mv_values(calib):
     if formula_verified(calib):
-        return sorted(set(range(MV_LO, MV_HI + 1, 5)) | set(calib))
+        return sorted({m for m in range(MV_LO, MV_HI + 1, 5) if link_formula(m, calib) is not None} | set(calib))
     return sorted(calib)
 
 
@@ -327,7 +442,9 @@ def link_value(mv, calib):
     if mv in calib:
         return calib[mv]
     if formula_verified(calib) and MV_LO <= mv <= MV_HI and mv % 5 == 0:
-        return link_formula(mv)
+        v = link_formula(mv, calib)
+        if v is not None:
+            return v
     raise ValueError(tr("e_mv", mv=mv))
 
 
@@ -336,17 +453,25 @@ def is_risky(v, rec, stock):
     return v > max(rec, stock)
 
 
-def check_targets(mv, pl, clk, calib):
+def check_targets(mv, pl, clk, calib, soc=None, socclk=None, mem=None):
     link_value(mv, calib)
+    if soc is not None and soc not in soc_values():
+        raise ValueError(tr("e_soc", lo=SOC_MIN, hi=SOC_MAX, st=SOC_STEP))
+    if socclk is not None and socclk not in socclk_values():
+        raise ValueError(tr("e_socclk", lo=SOCCLK_MIN, hi=SOCCLK_MAX))
+    if mem is not None and mem not in mem_values():
+        raise ValueError(tr("e_mem", lo=736, hi=MEM_MAX))
     if pl not in pl_values():
         raise ValueError(tr("e_pl", lo=PL_MIN, hi=PL_MAX))
     if clk not in clk_values():
         raise ValueError(tr("e_clk", lo=CLK_MIN, hi=CLK_MAX, st=CLK_STEP))
 
 
-def apply_fields(base, mv, pl, clk, calib):
-    """Nova tabulka = base + zmeny; ostatne bajty sa nemenia."""
-    check_targets(mv, pl, clk, calib)
+def apply_fields(base, mv, pl, clk, calib, soc=None, socclk=None, mem=None):
+    """Nova tabulka = base + zmeny; ostatne bajty sa nemenia. None = hodnota z base."""
+    check_targets(mv, pl, clk, calib, soc, socclk, mem)
+    if mem is not None and mem < u16(base, MEM_DPM2_OFF):
+        raise ValueError(tr("e_mem", lo=u16(base, MEM_DPM2_OFF), hi=MEM_MAX))
     cur = read_fields(base)
     try:
         expected = link_value(cur["mv"], calib)
@@ -361,18 +486,27 @@ def apply_fields(base, mv, pl, clk, calib):
     for o in PL_OFFS:
         put16(new, o, pl)
     put16(new, CLK_OFF, clk)
+    if soc is not None:
+        put16(new, SOC_OFF, soc * 4)
+    if socclk is not None:
+        put16(new, SOCCLK_OFF, socclk)
+    if mem is not None:
+        put16(new, MEM_OFF, mem)
     return bytes(new)
 
 
 def capture_point(table, base):
-    """Z tabulky zapisanej cez MPT vyberie (napatie, hodnota pola 590); odmietne cudzie zmeny."""
+    """Z tabulky zapisanej cez MPT vyberie (napatie, hodnota pola 590, polia {mv, pl, clk}).
+    Odmietne zmeny v inych bajtoch a vypise ich (offset stara->nova), aby sa dali doplnit."""
     f = read_fields(table)
     if not MV_LO <= f["mv"] <= MV_HI:
         raise ValueError(tr("e_cap_range", lo=MV_LO, hi=MV_HI))
-    for o in range(0, TABLE_LEN - 1, 2):
-        if table[o:o + 2] != base[o:o + 2] and o not in ALLOWED_OFFS:
-            raise ValueError(tr("e_cap_other"))
-    return f["mv"], u16(table, LINK_OFF)
+    other = [o for o in range(0, TABLE_LEN - 1, 2) if table[o:o + 2] != base[o:o + 2] and o not in ALLOWED_OFFS]
+    if other:
+        offs = ", ".join(f"{o}: {u16(base, o)}→{u16(table, o)}" for o in other[:10]) + (" …" if len(other) > 10 else "")
+        raise ValueError(tr("e_cap_other", offs=offs))
+    f.update(read_extra(table))
+    return f["mv"], u16(table, LINK_OFF), f
 
 
 def evaluate_test(samples, pl, clk):
@@ -760,7 +894,7 @@ class Agent:
 
     def _apply(self, slot, p, now):
         base = load_base(self.key)
-        new = apply_fields(base, p["mv"], p["pl"], p["clk"], load_calib())
+        new = apply_fields(base, p["mv"], p["pl"], p["clk"], load_calib(), p.get("soc"), p.get("socclk"), p.get("mem"))
         mark_pending({**p, "slot": slot}, t=now)
         ok, _ = apply_live(self.key, base, new, temporary=True)
         log(f"agent: {slot} {p} restart {'OK' if ok else 'FAIL'}")
@@ -868,16 +1002,30 @@ PMLOG = {"clk": 1, "temp": 8, "volt": 21, "pw": 23}   # GFXCLK, TEMPERATURE_EDGE
 PMLOG_BUF = 4 + 8 * PMLOG_N + 64
 
 
-def parse_pmlog(raw):
-    """ADLPMLogDataOutput {int size; {int supported; int value} sensors[256]} -> {temp, clk, pw, volt}.
+# ADL_PMLOG_SENSORS 1..27 (nazvy pre merania / diagnostiku)
+PMLOG_NAMES = {1: "gfxclk", 2: "memclk", 3: "socclk", 4: "uvdclk1", 5: "uvdclk2", 6: "vceclk", 7: "vcnclk",
+               8: "temp_edge", 9: "temp_mem", 10: "temp_vrvddc", 11: "temp_vrmvdd", 12: "temp_liquid",
+               13: "temp_plx", 14: "fan_rpm", 15: "fan_pct", 16: "soc_voltage", 17: "soc_power", 18: "soc_current",
+               19: "activity_gfx", 20: "activity_mem", 21: "gfx_voltage", 22: "mem_voltage", 23: "asic_power",
+               24: "temp_vrsoc", 25: "temp_vrmvdd0", 26: "temp_vrmvdd1", 27: "temp_hotspot"}
+
+
+def parse_pmlog_raw(raw):
+    """ADLPMLogDataOutput {int size; {int supported; int value} sensors[256]} -> {index: hodnota} podporovanych.
     Poradie size/sensors sa overi podla priznakov 'supported' (musia byt 0/1). None = nespoznane."""
     for start in (4, 0):
         pairs = [struct.unpack_from("<ii", raw, start + 8 * i) for i in range(PMLOG_N)]
         if all(s in (0, 1) for s, _ in pairs) and any(s for s, _ in pairs):
-            break
-    else:
+            return {i: v for i, (s, v) in enumerate(pairs) if s}
+    return None
+
+
+def parse_pmlog(raw):
+    """-> {temp, clk, pw, volt} z ADLPMLogDataOutput. None = nespoznane."""
+    sens = parse_pmlog_raw(raw)
+    if sens is None:
         return None
-    out = {k: float(pairs[i][1]) for k, i in PMLOG.items() if pairs[i][0]}
+    out = {k: float(sens[i]) for k, i in PMLOG.items() if i in sens}
     if "volt" in out:
         out["volt"] = out["volt"] / 1000 if out["volt"] > 10 else out["volt"]   # ADL dava mV
     if "temp" in out and not -20 < out["temp"] < 150:
@@ -1088,9 +1236,9 @@ def run_gui():
     class Gauge(tk.Canvas):
         """Posuvnik: povolene hodnoty (znacky), stock z VBIOS, odporucana hodnota a aktualna volba."""
 
-        def __init__(self, master, lo, hi, get_vals, rec, stock):
-            super().__init__(master, height=74, bg=CARD, highlightthickness=0, cursor="hand2")
-            self.lo, self.hi, self.get_vals, self.rec, self.stock = lo, hi, get_vals, rec, stock
+        def __init__(self, master, get_vals, rec, stock):
+            super().__init__(master, height=60, bg=CARD, highlightthickness=0, cursor="hand2")
+            self.get_vals, self.rec, self.stock = get_vals, rec, stock
             self.warn = max(rec, stock)   # nad touto hodnotou je riziko (oranzova)
             self.value, self.on_change = rec, None
             self.bind("<Configure>", lambda e: self.draw())
@@ -1100,11 +1248,21 @@ def run_gui():
         def _span(self):
             return max(self.winfo_width(), 60) - 36
 
+        @property
+        def lo(self):   # rozsah drahy = povolene hodnoty (+ znacky stock/odporucane), aby min/max boli na krajoch
+            return min(min(self.get_vals()), self.rec, self.stock)
+
+        @property
+        def hi(self):
+            return max(max(self.get_vals()), self.rec, self.stock)
+
         def x(self, v):
-            return 18 + (v - self.lo) / (self.hi - self.lo) * self._span()
+            lo, hi = self.lo, self.hi
+            return 18 + (v - lo) / max(hi - lo, 1) * self._span()
 
         def _mouse(self, e):
-            v = self.lo + (e.x - 18) / self._span() * (self.hi - self.lo)
+            lo, hi = self.lo, self.hi
+            v = lo + (e.x - 18) / self._span() * (hi - lo)
             self.set(min(self.get_vals(), key=lambda a: abs(a - v)), True)
 
         def set(self, v, notify=False):
@@ -1115,7 +1273,7 @@ def run_gui():
 
         def draw(self):
             self.delete("all")
-            vals, y = sorted(self.get_vals()), 44
+            vals, y = sorted(self.get_vals()), 32
             self.create_line(self.x(self.lo), y, self.x(self.hi), y, fill=CARD2, width=6, capstyle="round")
             lo_v, hi_v = vals[0], vals[-1]
             self.create_line(self.x(lo_v), y, self.x(min(self.warn, hi_v)), y, fill=ACC_D, width=6, capstyle="round")
@@ -1126,13 +1284,23 @@ def run_gui():
                     self.create_line(self.x(a), y - 6, self.x(a), y + 6, fill=DIM, width=1)
             oc = self.value > self.warn
             self.create_line(self.x(self.lo), y, self.x(self.value), y, fill=AMB if oc else ACC, width=6, capstyle="round")
+            w = self.winfo_width()
+            side = lambda xx, base: base + ("w" if xx < 60 else "e" if xx > w - 60 else "")  # noqa: E731
+            xl, xh = self.x(lo_v), self.x(hi_v)
             sx = self.x(self.stock)
             self.create_line(sx, y - 12, sx, y + 12, fill=TXT, width=2)
             self.create_text(sx, y - 20, text=f"{tr('g_stock')} {self.stock}", fill=TXT, font=(FONT, 9),
-                             anchor="s" if sx < self.winfo_width() - 60 else "se")
+                             anchor=side(sx, "s"))
             bx = self.x(self.rec)
             self.create_polygon(bx - 5, y + 12, bx + 5, y + 12, bx, y + 5, fill=GOOD, outline="")
-            self.create_text(bx, y + 14, text=f"{tr('g_rec')} {self.rec}", fill=GOOD, font=(FONT, 9), anchor="n")
+            self.create_text(bx, y + 14, text=f"{tr('g_rec')} {self.rec}", fill=GOOD, font=(FONT, 9),
+                             anchor=side(bx, "n"))
+            # min / max na krajoch: dole, ak tam nie je popis "odporucane", inak hore, ak tam nie je "stock"
+            for xe, val, anc in ((xl, f"{tr('g_min')} {lo_v}", "w"), (xh, f"{tr('g_max')} {hi_v}", "e")):
+                if abs(bx - xe) > 95:
+                    self.create_text(xe, y + 14, text=val, fill=DIM, font=(FONT, 9), anchor="n" + anc)
+                elif abs(sx - xe) > 95:
+                    self.create_text(xe, y - 20, text=val, fill=DIM, font=(FONT, 9), anchor="s" + anc)
             vx = self.x(self.value)
             self.create_oval(vx - 9, y - 9, vx + 9, y + 9, fill=AMB if oc else ACC, outline=BG, width=3)
 
@@ -1215,15 +1383,34 @@ def run_gui():
     body.columnconfigure(1, weight=2)
     left = ctk.CTkFrame(body, fg_color="transparent")
     left.grid(row=0, column=0, sticky="nsew", padx=6)
+    tabs = {"core": ctk.CTkFrame(left, fg_color="transparent"), "soc": ctk.CTkFrame(left, fg_color="transparent")}
+    tab_state = {"cur": "core"}
+
+    def show_tab(label=None):
+        if label is not None:
+            tab_state["cur"] = "core" if label == tr("tab_core") else "soc"
+        for k_, fr in tabs.items():
+            fr.pack_forget()
+        tabs[tab_state["cur"]].pack(fill="x", after=tab_seg)
+
+    tab_seg = ctk.CTkSegmentedButton(left, values=[tr("tab_core"), tr("tab_soc")], command=show_tab,
+                                     selected_color="#2a7fb0",
+                                     selected_hover_color="#2a7fb0", text_color=TXT, unselected_color=CARD2)
+    tab_seg.pack(fill="x", pady=(0, 2))
+
+    def tab_texts():
+        tab_seg.configure(values=[tr("tab_core"), tr("tab_soc")])
+        tab_seg.set(tr("tab_" + tab_state["cur"]))
     right = ctk.CTkFrame(body, fg_color=CARD, corner_radius=16)
     right.grid(row=0, column=1, sticky="nsew", padx=6)
 
     # --- zakladny (odporucany) stav
     no_card = key is None
-    rec, load_err = {"mv": 810, "pl": 45, "clk": 1400}, ""
+    rec, load_err = {"mv": 810, "pl": 45, "clk": 1400, "soc": 800, "socclk": 900, "mem": 736}, ""
     if not no_card:   # bez karty nevytvarat original.bin/.reg (zla cesta v .reg by nefungovala v Safe Mode)
         try:
-            rec = read_fields(load_base(key))
+            b_ = load_base(key)
+            rec = {**read_fields(b_), **read_extra(b_)}
         except Exception as e:  # noqa: BLE001
             load_err = str(e)
 
@@ -1232,40 +1419,46 @@ def run_gui():
     def refresh_sub():
         if not gauges:
             return
-        sub.configure(text=tr("sub", rmv=rec["mv"], rpl=rec["pl"], rclk=rec["clk"], smv=STOCK["mv"], spl=STOCK["pl"],
-                              sclk=STOCK["clk"], mv=gauges["mv"].value, pl=gauges["pl"].value, clk=gauges["clk"].value))
+        sub.configure(text=tr("sub", rmv=rec["mv"], rpl=rec["pl"], rclk=rec["clk"], smv=STOCK_EFF["mv"], spl=STOCK_EFF["pl"],
+                              sclk=STOCK_EFF["clk"], mv=gauges["mv"].value, pl=gauges["pl"].value, clk=gauges["clk"].value))
 
-    def make_card(k, unit, lo, hi, get_vals):
-        f = ctk.CTkFrame(left, fg_color=CARD, corner_radius=16)
-        f.pack(fill="x", pady=6)
+    def make_card(k, unit, get_vals, tab="core"):
+        f = ctk.CTkFrame(tabs[tab], fg_color=CARD, corner_radius=16)
+        f.pack(fill="x", pady=4)
         top = ctk.CTkFrame(f, fg_color="transparent")
-        top.pack(fill="x", padx=16, pady=(12, 0))
+        top.pack(fill="x", padx=16, pady=(8, 0))
         name = ctk.CTkLabel(top, text="", font=(FONT, 14), text_color=DIM)
         name.pack(side="left")
-        val = ctk.CTkLabel(top, text="", font=(FONT, 26, "bold"), text_color=ACC)
+        val = ctk.CTkLabel(top, text="", font=(FONT, 22, "bold"), text_color=ACC)
         val.pack(side="right")
         delta = ctk.CTkLabel(f, text="", font=(FONT, 12), text_color=DIM, anchor="w")
-        g = Gauge(f, lo, hi, get_vals, rec[k], STOCK[k])
+        g = Gauge(f, get_vals, rec[k], STOCK_EFF[k])
         g.pack(fill="x", padx=10, pady=(2, 0))
-        delta.pack(fill="x", padx=18, pady=(0, 10))
+        delta.pack(fill="x", padx=18, pady=(0, 6))
         gauges[k] = g
 
         def upd():
             v = g.value
             name.configure(text=tr("p_" + k))
-            risky = is_risky(v, rec[k], STOCK[k])
+            risky = is_risky(v, rec[k], STOCK_EFF[k])
             val.configure(text=f"{v} {unit}", text_color=AMB if risky else ACC)
-            d = v - STOCK[k]
-            txt = tr("delta", d=d, u=unit, p=d / STOCK[k] * 100) + (tr("oc_tag") if risky else "")
+            d = v - STOCK_EFF[k]
+            txt = tr("delta", d=d, u=unit, p=d / STOCK_EFF[k] * 100) + (tr("oc_tag") if risky else "")
             delta.configure(text=txt, text_color=WARN if risky else GOOD if d < 0 else DIM)
             g.draw()
         g.on_change = lambda: (upd(), refresh_sub())
         texts.append(upd)
         texts.append(refresh_sub)
 
-    make_card("mv", "mV", 690, STOCK["mv"], lambda: mv_values(calib))
-    make_card("pl", "W", 15, 60, pl_values)
-    make_card("clk", "MHz", 650, 1550, clk_values)
+    make_card("mv", "mV", lambda: mv_values(calib))
+    make_card("pl", "W", pl_values)
+    make_card("clk", "MHz", clk_values)
+    make_card("soc", "mV", soc_values, "soc")
+    make_card("socclk", "MHz", socclk_values, "soc")
+    base_for_vals = load_base(key) if not no_card and not load_err else None
+    make_card("mem", "MHz", lambda: mem_values(base_for_vals), "soc")
+    texts.append(tab_texts)
+    show_tab()
 
     # --- predvolby
     pre = ctk.CTkFrame(left, fg_color="transparent")
@@ -1274,10 +1467,10 @@ def run_gui():
     pre_lbl.pack(side="left", padx=(6, 6))
     texts.append(lambda: pre_lbl.configure(text=tr("pre_lbl")))
 
-    def preset(name_key, mv, pl, clk):
-        if mv is None:
-            mv, pl, clk = rec["mv"], rec["pl"], rec["clk"]
-        for k, v in (("mv", mv), ("pl", pl), ("clk", clk)):
+    def preset(name_key, mv, pl, clk, soc=None, socclk=None, mem=None):
+        for k, v in (("mv", mv), ("pl", pl), ("clk", clk), ("soc", soc), ("socclk", socclk), ("mem", mem)):
+            if v is None:
+                continue
             if v in gauges[k].get_vals():
                 gauges[k].set(v, True)
         if mv not in gauges["mv"].get_vals():
@@ -1288,17 +1481,20 @@ def run_gui():
                            command=lambda t=tk_, v=vals: preset(t, *v))
         bt.pack(side="left", padx=2)
         texts.append(lambda b=bt, t=tk_: b.configure(text=tr(t)))
-    note = ctk.CTkLabel(left, text="", font=(FONT, 11), text_color=DIM, anchor="w")
+    note = ctk.CTkLabel(left, text="", font=(FONT, 11), text_color=DIM, anchor="w", justify="left", wraplength=560)
     note.pack(fill="x", padx=8, pady=(2, 0))
     texts.append(lambda: note.configure(text=tr("pre_note")))
     helpl = ctk.CTkLabel(left, text="", font=(FONT, 11), text_color=DIM, anchor="w", justify="left", wraplength=560)
     helpl.pack(fill="x", padx=8, pady=(8, 0))
     def calib_text():
         pts = ", ".join(str(m) for m in sorted(calib))
-        if formula_verified(calib):
-            st = tr("f_on", n=len(calib))
-        elif all(v == link_formula(m) for m, v in calib.items()):
-            st = tr("f_off", pts=pts, need=FORMULA_MIN)
+        var = formula_variants(calib)
+        if formula_verified(calib) and len(var) == 1:
+            st = tr("f_on", n=len(calib), r=tr("r_" + var[0]))
+        elif formula_verified(calib):
+            st = tr("f_part", n=len(calib), next=next_capture(calib))
+        elif var:
+            st = tr("f_off", pts=pts, left=FORMULA_MIN - len(calib), next=next_capture(calib))
         else:
             st = tr("f_bad", pts=pts)
         helpl.configure(text=tr("help_cap") + "\n" + st)
@@ -1338,7 +1534,7 @@ def run_gui():
         r.pack(fill="x", padx=10, pady=2)
         nm = ctk.CTkLabel(r, text="", font=(FONT, 12), text_color=TXT, width=86, anchor="w")
         nm.pack(side="left")
-        vl = ctk.CTkLabel(r, text="", font=(FONT, 12), text_color=DIM, anchor="w")
+        vl = ctk.CTkLabel(r, text="", font=(FONT, 12), text_color=DIM, anchor="w", justify="left")
         vl.pack(side="left", padx=4)
         sv = ctk.CTkButton(r, text="", width=62, height=24, corner_radius=12, fg_color=CARD, hover_color=ACC_D,
                            command=lambda s_=slot: save_slot(s_))
@@ -1355,7 +1551,9 @@ def run_gui():
     def refresh_profiles():
         for s_, lb in slot_lbl.items():
             p_ = profiles.get(s_)
-            lb.configure(text=f'{p_["mv"]} mV · {p_["pl"]} W · {p_["clk"]} MHz' if p_ else tr("slot_empty"))
+            lb.configure(text=(f'{p_["mv"]} mV · {p_["pl"]} W · {p_["clk"]} MHz'
+                               + (f'\nSoC {p_["soc"]} mV / {p_.get("socclk", "–")} MHz · mem {p_.get("mem", "–")}'
+                                  if p_.get("soc") is not None else "")) if p_ else tr("slot_empty"))
     texts.append(refresh_profiles)
 
     # --- ovladanie
@@ -1429,8 +1627,22 @@ def run_gui():
     def selected():
         return tuple(gauges[k].value for k in ("mv", "pl", "clk"))
 
+    EXTRA_KEYS = ("soc", "socclk", "mem")
+
+    def extras_now():
+        return {k_: gauges[k_].value for k_ in EXTRA_KEYS}
+
+    def warn_extra(e):
+        if e["socclk"] > 900 and e["soc"] <= 800:
+            say(tr("warn_socclk", **e))
+        elif e["soc"] < 800:
+            say(tr("warn_soclow", **e))
+        if e["mem"] > 750:
+            say(tr("warn_mem", **e))
+
     def confirm_risky(mv, pl, clk):
-        risky = any(is_risky(v, rec[k], STOCK[k]) for k, v in (("mv", mv), ("pl", pl), ("clk", clk)))
+        risky = any(is_risky(v, rec[k], STOCK_EFF[k]) for k, v in (("mv", mv), ("pl", pl), ("clk", clk)))
+        risky = risky or any(is_risky(v, rec[k], STOCK_EFF[k]) for k, v in extras_now().items())
         return not risky or messagebox.askokcancel(tr("oc_title"), tr("oc_text"))
 
     def current_slot():
@@ -1442,18 +1654,23 @@ def run_gui():
             return
         apply_values(mv, pl, clk, save_to=current_slot())
 
-    def apply_values(mv, pl, clk, save_to=None):
+    def apply_values(mv, pl, clk, save_to=None, extra=None):
+        """extra=None: SoC/pamat z posuvnikov; dict (z profilu): chybajuce = hodnota z odporucanej tabulky."""
         tmp = bool(temp.get())
+        extra = extras_now() if extra is None else {k_: extra.get(k_) for k_ in EXTRA_KEYS}
 
         def fn():
             base = load_base(key)
-            new = apply_fields(base, mv, pl, clk, calib)
-            p = {"mv": mv, "pl": pl, "clk": clk}
+            new = apply_fields(base, mv, pl, clk, calib, **extra)
+            eff = read_extra(new)
+            p = {"mv": mv, "pl": pl, "clk": clk, **eff}
+            soc = eff["soc"]
             mark_pending(p)                     # zmaze sa az po STABLE_SECS bez padu ovladaca
             t0 = time.time()
             ok, out = apply_live(key, base, new, tmp)
-            log(f"apply {mv}/{pl}/{clk} temp={tmp} slot={save_to} restart={ok}")
-            say(tr("applied", mv=mv, pl=pl, clk=clk, mode=tr("m_temp") if tmp else tr("m_perm"), r=r_txt(ok)))
+            log(f"apply {mv}/{pl}/{clk} temp={tmp} slot={save_to} soc={soc} restart={ok}")
+            say(tr("applied", mv=mv, pl=pl, clk=clk, **eff, mode=tr("m_temp") if tmp else tr("m_perm"), r=r_txt(ok)))
+            warn_extra(eff)
             if save_to:
                 profiles[save_to] = p
                 save_profiles(profiles)
@@ -1486,11 +1703,25 @@ def run_gui():
             session["t0"] = None
         threading.Thread(target=run, daemon=True).start()
 
-    def do_stock():
+    def do_factory():
+        """Natrvalo spat na povodny BIOS: zmaze PP_PhmSoftPowerPlayTable (ovladac pouzije tabulku z VBIOS)."""
+        msg = tr("fac_text") + ("\n\n" + tr("fac_auto") if task_exists() else "")
+        if not messagebox.askokcancel(tr("fac_title"), msg):
+            return
+
         def fn():
-            ok, _ = apply_live(key, load_base(key), None, True)
-            log(f"stock test restart={ok}")
-            say(tr("stock_done", r=r_txt(ok)))
+            session["t0"] = None
+            try:
+                delete_table(key)
+            except FileNotFoundError:
+                pass                                    # uz je tovarensky stav
+            clear_pending()
+            ok, _ = restart_gpu()
+            if ok:
+                wait_gpu_ready()
+            log(f"factory restore restart={ok}")
+            say(tr("fac_done", r=r_txt(ok)))
+            q.put(("factory", None))
         work(fn)
 
     def do_restore():
@@ -1500,29 +1731,51 @@ def run_gui():
             ok, _ = restart_gpu()
             if ok:
                 wait_gpu_ready()
+            log(f"restore -> odporucane restart={ok}")
             say(tr("restore_done", r=r_txt(ok)))
         work(fn)
 
     def do_capture():
+        """Import z MPT: hodnoty do posuvnikov + kalibracia napatia; register hned spat na odporucane."""
         try:
-            mv, v = capture_point(read_table(key), load_base(key))
+            base, table = load_base(key), read_table(key)
+        except Exception as e:  # noqa: BLE001
+            say(tr("err", e=e))
+            return
+        try:
+            mv, v, f = capture_point(table, base)
             calib[mv] = v
             save_calib(calib)
-            e = link_formula(mv)
-            log(f"capture {mv} mV -> {v} (vzorec {e})")
-            say(tr("cap_ok", mv=mv, v=v))
-            say(tr("cap_f_yes") if v == e else tr("cap_f_no", e=e))
+            e = formula_expected(mv)
+            log(f"import z MPT {f} pole590={v} (vzorec {e})")
+            skipped = []
+            for k, unit in (("mv", "mV"), ("pl", "W"), ("clk", "MHz"), ("soc", "mV SoC"), ("socclk", "MHz SoC"),
+                            ("mem", "MHz mem")):
+                if f[k] in gauges[k].get_vals():
+                    gauges[k].set(f[k], True)
+                else:
+                    skipped.append(f"{f[k]} {unit}")
+            say(tr("cap_ok", v=v, **f))
+            say(tr("cap_f_yes") if v in (link_ceil(mv), link_round(mv)) else tr("cap_f_no", e=e))
+            if skipped:
+                say(tr("cap_skip", what=", ".join(skipped)))
             for g in gauges.values():
                 g.draw()
             calib_text()
         except Exception as e:  # noqa: BLE001
+            log(f"import z MPT odmietnuty: {e}")
             say(tr("err", e=e))
+        finally:
+            if table != base:
+                write_table(key, base)       # tabulka z MPT nebola aktivna (bez restartu GPU) - nenechat ju v registri
+                say(tr("cap_reg"))
 
     def do_test():
         if test["run"]:
             test["stop"] = True
             return
         mv, pl, clk = selected()
+        extra = extras_now()
         if not confirm_risky(mv, pl, clk):
             return
         secs = int(dur.get()) * 60
@@ -1533,8 +1786,9 @@ def run_gui():
         def run():
             try:
                 base = load_base(key)
-                new = apply_fields(base, mv, pl, clk, calib)
+                new = apply_fields(base, mv, pl, clk, calib, **extra)
                 say(tr("working"))
+                warn_extra(extra)
                 ok, _ = apply_live(key, base, new, True)   # docasne: pad/restart PC vrati odporucane
                 if not ok:
                     say(tr("test_fail"))
@@ -1597,11 +1851,11 @@ def run_gui():
     def save_slot(slot):
         mv, pl, clk = selected()
         try:
-            check_targets(mv, pl, clk, calib)
+            check_targets(mv, pl, clk, calib, **extras_now())
         except ValueError as e:
             say(tr("err", e=e))
             return
-        profiles[slot] = {"mv": mv, "pl": pl, "clk": clk}
+        profiles[slot] = {"mv": mv, "pl": pl, "clk": clk, **extras_now()}
         save_profiles(profiles)
         refresh_profiles()
         say(tr("slot_saved", slot=tr("slot_" + slot), **profiles[slot]))
@@ -1611,7 +1865,7 @@ def run_gui():
         if not p_:
             say(tr("slot_none", slot=tr("slot_" + slot)))
             return
-        preset("slot_" + slot, p_["mv"], p_["pl"], p_["clk"])
+        preset("slot_" + slot, p_["mv"], p_["pl"], p_["clk"], p_.get("soc"), p_.get("socclk"), p_.get("mem"))
 
     def toggle_power():
         profiles["auto"] = bool(power_sw.get())
@@ -1642,7 +1896,7 @@ def run_gui():
         slot, p_ = profile_for(profiles, src)
         if p_:
             say(tr("power_switch", src=tr("src_" + src), slot=tr("slot_" + slot)))
-            apply_values(p_["mv"], p_["pl"], p_["clk"])
+            apply_values(p_["mv"], p_["pl"], p_["clk"], extra=p_)
 
     def toggle_auto():
         on = bool(auto.get())
@@ -1658,7 +1912,7 @@ def run_gui():
                              fg_color=ACC_D, hover_color="#2a7fb0")
     test_btn.grid(row=2, column=1, padx=6, pady=(4, 14), sticky="ew")
     gpu_btns.append(mkbtn(2, "b_restore", do_restore, fg_color=CARD2, hover_color=ACC_D))
-    gpu_btns.append(mkbtn(3, "b_stock", do_stock, fg_color=CARD2, hover_color=ACC_D))
+    gpu_btns.append(mkbtn(3, "b_factory", do_factory, fg_color=CARD2, hover_color=ACC_D))
     btns.extend(gpu_btns)
     btns.append(mkbtn(4, "b_capture", do_capture, fg_color=CARD2, hover_color=ACC_D))   # len register - povolene vzdy
     mkbtn(5, "b_folder", open_dir, fg_color=CARD2, hover_color=ACC_D)   # priecinok je dostupny vzdy
@@ -1675,6 +1929,10 @@ def run_gui():
                         test_lbl.configure(text=m[1])
                     elif m[0] == "profiles":
                         refresh_profiles()
+                    elif m[0] == "factory":             # posuvniky na to, co je teraz aktivne
+                        for k_, v_ in STOCK_EFF.items():
+                            if v_ in gauges[k_].get_vals():
+                                gauges[k_].set(v_, True)
                     elif m[0] == "confirm":
                         app.after(STABLE_SECS * 1000, lambda t=m[1]: check_stable(t))
                 else:

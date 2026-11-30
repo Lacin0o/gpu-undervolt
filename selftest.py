@@ -2,6 +2,7 @@
 import sys
 
 sys.argv = ["selftest", "--demo"]
+import datetime  # noqa: E402
 import gpu_undervolt as g  # noqa: E402
 
 
@@ -21,16 +22,18 @@ def raises(fn, *a):
 assert set(g.STR["sk"]) == set(g.STR["en"]), set(g.STR["sk"]) ^ set(g.STR["en"])
 
 base = g._unpack(g.REPO_B64)
-cal = dict(g.CALIB_DEFAULT)
+cal = {810: 3250, 785: 3150}                                                     # zakladne 2 body
 assert g.STOCK == {"mv": 1050, "pl": 50, "clk": 1450}, g.STOCK
+assert g.STOCK_SMU_MV == 950 and g.STOCK_EFF == {"mv": 950, "pl": 50, "clk": 1450, "soc": 1050, "socclk": 1267, "mem": 750}  # realny strop GFX (pole 590)
 assert g.read_fields(base) == {"mv": 810, "pl": 45, "clk": 1400}
 assert g.apply_fields(base, 810, 45, 1400, cal) == base                          # bez zmeny = identita
 assert changed(base, g.apply_fields(base, 785, 45, 1400, cal)) == {              # -25 mV (overene na realnych exportoch)
     238: (810, 785), 246: (810, 785), 254: (810, 785), 590: (3250, 3150)}
 assert changed(base, g.apply_fields(base, 810, 40, 1300, cal)) == {              # power limit + takt
     494: (45, 40), 510: (45, 40), 816: (1400, 1300)}
-assert changed(base, g.apply_fields(base, 810, 55, 1500, cal)) == {              # OC hranice povolene
-    494: (45, 55), 510: (45, 55), 816: (1400, 1500)}
+assert changed(base, g.apply_fields(base, 810, 70, 1650, cal)) == {              # OC hranice povolene
+    494: (45, 70), 510: (45, 70), 816: (1400, 1650)}
+assert g.is_risky(1500, 1400, 1450) and not g.is_risky(50, 45, 50) and g.is_risky(55, 45, 50)
 
 # nekalibrovane napatie sa odmietne, kalibrovane (zachytene) sa prijme
 assert raises(g.apply_fields, base, 835, 45, 1400, cal)
@@ -38,8 +41,43 @@ t835 = bytearray(base)
 for o in g.V_OFFS:
     g.put16(t835, o, 835)
 g.put16(t835, g.LINK_OFF, 3350)                                                   # umela hodnota pre test
-mv, v = g.capture_point(bytes(t835), base)
-assert (mv, v) == (835, 3350)
+mv, v, f = g.capture_point(bytes(t835), base)
+assert (mv, v) == (835, 3350) and f == {"mv": 835, "pl": 45, "clk": 1400, "soc": 800, "socclk": 900, "mem": 736}
+t1350 = bytearray(base)
+g.put16(t1350, g.CLK_OFF, 1350)                                                    # MPT: len max takt GFX
+assert g.capture_point(bytes(t1350), base) == (810, 3250, {"mv": 810, "pl": 45, "clk": 1350, "soc": 800, "socclk": 900, "mem": 736})
+t_soc = bytearray(t1350)
+for o in g.V_OFFS:
+    g.put16(t_soc, o, 1050)
+g.put16(t_soc, g.LINK_OFF, 4200)
+g.put16(t_soc, g.SOC_OFF, 4200)                                                   # MPT: aj Max Voltage SoC 1050
+assert g.capture_point(bytes(t_soc), base) == (1050, 4200, {"mv": 1050, "pl": 45, "clk": 1350, "soc": 1050,
+                                                               "socclk": 900, "mem": 736})
+# takt SoC (880) a max takt pamate (900, Memory DPM 3)
+assert g.read_extra(base) == {"soc": 800, "socclk": 900, "mem": 736}
+assert g.read_extra(g._unpack(g.STOCK_B64)) == {"soc": 1050, "socclk": 1267, "mem": 750}
+assert g.STOCK_EFF["socclk"] == 1267 and g.STOCK_EFF["mem"] == 750
+assert changed(base, g.apply_fields(base, 810, 45, 1400, cal, socclk=1000, mem=850)) == {880: (900, 1000), 900: (736, 850)}
+assert raises(g.apply_fields, base, 810, 45, 1400, cal, None, 1275) and raises(g.apply_fields, base, 810, 45, 1400, cal, None, None, 960)
+assert raises(g.apply_fields, base, 810, 45, 1400, cal, None, None, 730)              # pod DPM 2 (736)
+assert g.mem_values(base)[:3] == [736, 750, 760] and g.mem_values(base)[-1] == 950 and 1267 in g.socclk_values()
+assert g.is_risky(760, 736, 750) and not g.is_risky(750, 736, 750) and not g.is_risky(1267, 900, 1267)
+assert g.clk_values()[-2:] == [1650, 1665] and g.apply_fields(base, 810, 45, 1665, cal)[g.CLK_OFF] == 1665 % 256
+t_mem = g.apply_fields(base, 810, 45, 1400, cal, socclk=1100, mem=800)                # MPT: takt SoC + pamat
+assert g.capture_point(t_mem, base)[2] == {"mv": 810, "pl": 45, "clk": 1400, "soc": 800, "socclk": 1100, "mem": 800}
+# napatie SoC (bajt 592, Q2): samostatny posuvnik 700-1050 po 25 mV
+assert g.read_soc(base) == 800 and g.STOCK_SOC_MV == 1050 and g.STOCK_EFF["soc"] == 1050
+assert changed(base, g.apply_fields(base, 810, 45, 1400, cal, 750)) == {592: (3200, 3000)}
+assert g.apply_fields(base, 810, 45, 1400, cal, None) == base and g.apply_fields(base, 810, 45, 1400, cal, 800) == base
+assert raises(g.apply_fields, base, 810, 45, 1400, cal, 760) and raises(g.apply_fields, base, 810, 45, 1400, cal, 1075)
+assert g.u16(base, g.SOC_OFF) == 3200 and g.u16(g._unpack(g.STOCK_B64), g.SOC_OFF) == 4200
+t_other = bytearray(t1350)
+g.put16(t_other, 814, 300)                                                         # MPT zmenil aj neznamy bajt (GFX min)
+try:
+    g.capture_point(bytes(t_other), base)
+    raise AssertionError("mal odmietnut")
+except ValueError as e:
+    assert "814: 500→300" in str(e), e
 cal[mv] = v
 assert g.apply_fields(base, 835, 45, 1400, cal)[g.LINK_OFF:g.LINK_OFF + 2] == (3350).to_bytes(2, "little")
 
@@ -49,12 +87,12 @@ bad[1170] ^= 1                                                                  
 assert raises(g.capture_point, bytes(bad), base)
 oor = bytearray(base)
 for o in g.V_OFFS:
-    g.put16(oor, o, 1000)
+    g.put16(oor, o, 1100)
 assert raises(g.capture_point, bytes(oor), base)
 
 # hranice
-for args in ((810, 56, 1400), (810, 19, 1400), (810, 45, 1550), (810, 45, 1425), (810, 45, 650), (1050, 45, 1400),
-             (700, 45, 1400)):
+for args in ((810, 71, 1400), (810, 19, 1400), (810, 45, 1700), (810, 45, 1675), (810, 45, 1425), (810, 45, 650), (1055, 45, 1400),
+             (695, 45, 1400)):
     assert raises(g.apply_fields, base, *args, cal), args
 assert changed(base, g.apply_fields(base, 810, 20, 700, cal)) == {494: (45, 20), 510: (45, 20), 816: (1400, 700)}
 
@@ -63,20 +101,38 @@ assert not g.is_risky(50, 45, 50) and g.is_risky(51, 45, 50)          # 50 W = s
 assert not g.is_risky(1450, 1400, 1450) and g.is_risky(1500, 1400, 1450)
 assert not g.is_risky(900, 810, 1050)
 
-# vzorec pola 590 (4*mV+10): zapne sa az pri >= 4 bodoch, ktore vsetky sedia
-c = dict(g.CALIB_DEFAULT)
-assert all(v == g.link_formula(m) for m, v in c.items()) and not g.formula_verified(c)
-assert g.mv_values(c) == [785, 810]
-c.update({800: 3210, 730: 2930})
-assert g.formula_verified(c) and g.link_value(755, c) == 3030 and 700 in g.mv_values(c)
-assert raises(g.link_value, 757, c) and raises(g.link_value, 905, c)
-assert changed(base, g.apply_fields(base, 755, 45, 1400, c))[g.LINK_OFF] == (3250, 3030)
+# vzorec pola 590: napatie zaokruhlene na krok 6.25 mV (x4); zapne sa az pri >= 4 bodoch, ktore vsetky sedia
+real = {810: 3250, 785: 3150, 800: 3200}                                          # zachytene na realnej karte
+assert all(g.link_ceil(m) == v == g.link_round(m) for m, v in real.items())
+assert 800 * 4 + 10 != real[800]                                                  # stary vzorec 4*mV+10 neplati
+c = dict(real)
+assert g.formula_variants(c) == ["ceil", "round"] and not g.formula_verified(c)
+assert g.mv_values(c) == [785, 800, 810] and g.next_capture(c) == 790
+assert g.formula_expected(790) == "3175 / 3150" and g.formula_expected(730) == "2925"
+c[730] = 2925                                                                     # 4. bod, smer este nerozhodnuty
+assert g.formula_verified(c) and g.formula_variants(c) == ["ceil", "round"]
+assert g.link_value(700, c) == 2800 and g.link_value(705, c) == 2825 and raises(g.link_value, 790, c)
+assert 715 not in g.mv_values(c) and 700 in g.mv_values(c)
+c[790] = 3175                                                                     # rozhodne: nahor
+assert g.formula_variants(c) == ["ceil"] and g.link_value(715, c) == 2875 and len(g.mv_values(c)) == 71
+assert changed(base, g.apply_fields(base, 755, 45, 1400, c))[g.LINK_OFF] == (3250, 3025)
 bad_c = {**c, 760: 3000}
 assert not g.formula_verified(bad_c) and raises(g.link_value, 755, bad_c)
-for _, mv_, pl_, clk_ in g.PRESETS:                                   # predvolby su platne (s overenym vzorcom)
-    if mv_ is not None:
-        g.apply_fields(base, mv_, pl_, clk_, c)
-assert g.next_lower_mv(810, cal) == 785 and g.next_lower_mv(785, dict(g.CALIB_DEFAULT)) is None
+c = {**real, 730: 2925, 790: 3175}
+# predvolena kalibracia z realnej karty: 790 -> 3150 = zaokruhlenie na najblizsi krok, vsetko odomknute
+assert g.formula_variants(g.CALIB_DEFAULT) == ["round"] and g.formula_verified(g.CALIB_DEFAULT)
+assert len(g.mv_values(g.CALIB_DEFAULT)) == 71 and g.link_value(730, g.CALIB_DEFAULT) == 2925
+assert g.link_value(950, g.CALIB_DEFAULT) == 3800 == g.u16(g._unpack(g.STOCK_B64), g.LINK_OFF)  # sedi s VBIOS
+assert raises(g.link_value, 1055, g.CALIB_DEFAULT) and not g.is_risky(950, 810, g.STOCK_SMU_MV)
+assert g.is_risky(955, 810, g.STOCK_SMU_MV) and g.link_value(1050, g.CALIB_DEFAULT) == 4200   # OC napatie
+assert g.link_value(700, g.CALIB_DEFAULT) == 2800 and g.link_value(795, g.CALIB_DEFAULT) == 3175
+for _, mv_, pl_, clk_, soc_, socclk_, mem_ in g.PRESETS:                 # predvolby su platne, vratane SoC/pamate
+    t_ = g.apply_fields(base, mv_, pl_, clk_, c, soc_, socclk_, mem_)
+    assert g.read_extra(t_) == {"soc": 800, "socclk": 900, "mem": 736}
+assert [p_[0] for p_ in g.PRESETS] == ["pre_perf", "pre_rec", "pre_eco", "pre_quiet"]
+assert g.PRESETS[1][1:] == (810, 45, 1400, 800, 900, 736)                       # Odporucany = cely overeny stav
+assert g.apply_fields(base, *g.PRESETS[1][1:4], c, *g.PRESETS[1][4:]) == base     # = presne odporucana tabulka
+assert g.next_lower_mv(810, cal) == 785 and g.next_lower_mv(785, {810: 3250, 785: 3150}) is None
 
 # vyhodnotenie testu stability
 smp = [{"temp": 60 + i % 5, "clk": 1390, "pw": 40} for i in range(30)]
@@ -96,7 +152,7 @@ for n, f in (("DIR", ""), ("PROFILE", "profile.json"), ("CALIB_FILE", "calibrati
 g.STABLE_SECS = 100
 g.time.sleep = lambda s: None
 S = g._demo_sys
-AC, BAT = {"mv": 810, "pl": 45, "clk": 1400}, {"mv": 785, "pl": 30, "clk": 1000}
+AC, BAT = {"mv": 810, "pl": 45, "clk": 1400}, {"mv": 785, "pl": 30, "clk": 1000, "soc": 750, "socclk": 800, "mem": 736}
 
 g.write_json(g.PROFILE, {"mv": 785, "pl": 40, "clk": 1300})                       # stary format = siet
 assert g.load_profiles() == {"ac": {"mv": 785, "pl": 40, "clk": 1300}, "battery": None, "auto": False}
@@ -125,7 +181,7 @@ assert ag.step(now=1101) == "confirmed" and not g.PENDING.exists()
 assert ag.step(now=1105) == "idle"
 S["power"] = "battery"                                                             # odpojenie adaptera
 assert ag.step(now=1110) == "debounce" and ag.step(now=1112) == "debounce"
-assert ag.step(now=1116) == "applied:battery"
+assert ag.step(now=1116) == "applied:battery" and g.read_json(g.PENDING)["socclk"] == 800
 assert ag.step(now=1220) == "confirmed"
 S.update(gui=True, power="ac")                                                     # okno otvorene: prepina okno
 assert ag.step(now=1300) == "gui"
@@ -159,9 +215,9 @@ assert g.driver_change("0000") is None
 assert g.autostart(True) and g.task_exists() and g.autostart(False) and not g.task_exists()
 g.add_test_result({"mv": 800})
 assert g.read_json(g.TESTS) == [{"mv": 800}]
-for k in ("notice_crash", "notice_tdr", "notice_drv", "pend_ok", "test_pass", "test_tick", "f_off", "slot_saved",
+for k in ("notice_crash", "notice_tdr", "notice_drv", "pend_ok", "test_pass", "test_tick", "f_off", "f_on", "f_part", "slot_saved",
           "power_switch", "pw_now", "slot_none"):
-    g.tr(k, p="x", old="a", new="b", mv=1, pl=2, clk=3, m=4, s=5, sum="", extra="", pts="", need=4, slot="x", src="y")
+    g.tr(k, p="x", old="a", new="b", mv=1, pl=2, clk=3, m=4, s=5, sum="", extra="", pts="", need=4, slot="x", src="y", r="x", next=790, left=1, n=4)
 assert raises(g.read_fields, base[:-1])
 # live hodnoty: ADL PMLog (obe mozne poradia struktury) a vyber z HWiNFO
 import struct  # noqa: E402
@@ -189,6 +245,27 @@ rows = [("GPU Temperature", "°C", 63.0), ("GPU Hot Spot Temperature", "°C", 80
 assert g.pick_hwinfo(rows) == {"temp": 63.0, "clk": 1390.0, "volt": 0.806, "pw": 39.5}, g.pick_hwinfo(rows)
 assert g.pick_hwinfo([("GPU Hot Spot Temperature", "°C", 80.0)]) == {}
 assert g.Live().read()[1] == "src_adl"                                             # demo
+
+# meracie skripty: odhad aktivneho nastavenia z logu a kontroly
+import measure as ms  # noqa: E402
+B_, S_ = {"mv": 810, "pl": 45, "clk": 1400}, {"mv": 1050, "pl": 50, "clk": 1450}
+lines = ["2026-11-30 08:00:00 apply 700/20/700 temp=True slot=ac restart=True",           # pred startom Windowsu
+         "2026-11-30 10:00:00 apply 785/40/1300 temp=True slot=ac restart=True",
+         "2026-11-30 10:05:00 test 760/40/1300 tdr 30s {}"]
+boot = datetime.datetime(2026, 11, 30, 9).timestamp()
+assert ms.guess_active(lines[:2], boot, B_, B_, S_)[0] == {"mv": 785, "pl": 40, "clk": 1300}
+assert ms.guess_active(lines, boot, B_, B_, S_)[0] == B_                                   # TDR -> zaklad
+assert ms.guess_active(lines[:1], boot, B_, B_, S_)[0] == B_                               # pred bootom = neplati
+assert ms.guess_active(lines + ["2026-11-30 10:06:00 stock test restart=True"], boot, B_, B_, S_)[0] == S_
+assert ms.guess_active(lines + ["2026-11-30 10:06:00 factory restore restart=True"], boot, B_, B_, S_)[0] == S_
+assert ms.guess_active(lines + ["2026-11-30 10:07:00 agent: battery {'mv': 730, 'pl': 30, 'clk': 1000} restart OK"],
+                       boot, B_, B_, S_)[0] == {"mv": 730, "pl": 30, "clk": 1000}
+rows_ = [{"phase": "load", "src": "src_adl", "volt": 0.79, "clk": 1290, "pw": 39.8, "activity": 97}] * 20
+chk = dict((k, v) for k, v, _ in ms.checks(ms.summarize(rows_), {"mv": 800, "pl": 40, "clk": 1300}))
+assert chk == {"zataz": "OK", "napätie": "OK", "takt": "OK", "power limit": "OK"}, chk
+chk = dict((k, v) for k, v, _ in ms.checks(ms.summarize(rows_), {"mv": 760, "pl": 50, "clk": 1250}))   # 0.79 V > 760+25 mV
+assert chk == {"zataz": "OK", "napätie": "NAD", "takt": "NAD", "power limit": "NEDOSIAHNUTÝ"}, chk
+assert ms.parse_expect("800/40/1400") == {"mv": 800, "pl": 40, "clk": 1400} and ms.parse_expect("x") is None
 
 g.LANG = "en"
 assert "calibrated" in g.tr("e_mv", mv=835)
