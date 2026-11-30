@@ -234,8 +234,7 @@ backend (`--icon assets\icon.ico --add-data "assets;assets" --hidden-import pyst
 GitHub Actions; `git tag v0.10.0 && git push origin v0.10.0` publishes a Release.
 
 ## Slovensky
-
-Okienkový nástroj na undervolt, underclock a overclock grafiky **Radeon Pro 5500M** v MacBooku Pro 16" 2019 (A2141)
+Nástroj na undervolt, underclock a overclock grafiky **Radeon Pro 5500M** v MacBooku Pro 16" 2019 (A2141)
 pod Boot Campom s ovládačom project-falcon. Upravuje len overené polia PowerPlay tabuľky v registri - **nič nenahráva
 do BIOS-u**, *Obnoviť továrenské* vždy vráti pôvodný stav.
 
