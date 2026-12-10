@@ -53,6 +53,7 @@ the table (*Restore factory*) always brings back the original BIOS behaviour.
 | 🧪 **Stability test** | 3-20 min, watches AMD driver resets (TDR) and whether the GPU was really loaded, then suggests the next lower voltage |
 | 📈 **Live values** | temperature, GFX clock, power, core voltage **directly from the AMD driver (ADL)**; HWiNFO only as a fallback |
 | 📥 **Import from MPT** | change values in MorePowerTool, *Write SPPT*, press *Import* - sliders take them over, the registry is reset automatically; unknown bytes are listed instead of silently imported |
+| 🔎 **Table state check** | on start (and when you switch back to the window) the app reads the registry and sets the sliders to what is really there - recommended, factory, custom or **changed outside the app** (e.g. MPT). It also tells you when the driver still runs different (temporary) values until a GPU/PC restart |
 | 🛟 **Safety nets** | temporary mode, crash protection for apply-at-login, driver-change check, *Restore factory*, `original.reg` for Safe Mode |
 | 🖥️ **t2-gmux aware** | detects Radeon-only / Intel + Radeon / Intel-only; never powers on a switched-off Radeon |
 | 🗂️ **Tray + themes** | minimizing hides the window to the tray (tooltip with live values); blue or red accent (same palette as WMF Control) |
@@ -234,13 +235,15 @@ backend (`--icon assets\icon.ico --add-data "assets;assets" --hidden-import pyst
 GitHub Actions; `git tag v0.10.0 && git push origin v0.10.0` publishes a Release.
 
 ## Slovensky
-Nástroj na undervolt, underclock a overclock grafiky **Radeon Pro 5500M** v MacBooku Pro 16" 2019 (A2141)
+
+Okienkový nástroj na undervolt, underclock a overclock grafiky **Radeon Pro 5500M** v MacBooku Pro 16" 2019 (A2141)
 pod Boot Campom s ovládačom project-falcon. Upravuje len overené polia PowerPlay tabuľky v registri - **nič nenahráva
 do BIOS-u**, *Obnoviť továrenské* vždy vráti pôvodný stav.
 
 - dve záložky posuvníkov (*Jadro GFX*, *SoC a pamäť*) s vyznačeným min/max, stock a odporúčaným; oranžová = OC
 - predvoľby Výkon / Odporúčaný / Úsporný / Tichý, profily **Sieť / Batéria** s automatickým prepínaním
 - agent na pozadí po prihlásení, test stability s kontrolou pádu ovládača, živé hodnoty priamo z ovládača AMD
+- pri štarte (a po návrate do okna) kontrola tabuľky v registri - posuvníky vždy ukazujú skutočný stav, aj po zmene v MPT
 - import z MorePowerTool, meranie pred/po (`measure_ab.bat`), podpora t2-gmux-uefi, ikona v lište, modrá / červená téma
 
 Spustenie: `pip install -r requirements.txt`, potom `python gpu_undervolt.py` (ako správca) alebo hotové `.exe`

@@ -1,5 +1,5 @@
 """
-GPU Undervolt / OC v0.10.4 - Radeon Pro 5500M (A2141, Boot Camp, driver project-falcon)
+GPU Undervolt / OC v0.10.5 - Radeon Pro 5500M (A2141, Boot Camp, driver project-falcon)
 
 Edits only power-play-table fields verified from register exports:
   GFX voltage (238/246/254 + linked field 590), power limit (494, 510), GFX max clock (816).
@@ -21,6 +21,7 @@ EXE: see build_exe.bat / GitHub Actions workflow.
 import base64
 import ctypes
 import datetime
+import hashlib
 import json
 import math
 import queue
@@ -61,6 +62,9 @@ CALIB_DEFAULT = {785: 3150, 790: 3150, 800: 3200, 810: 3250}
 DIR = Path.home() / "gpu_undervolt_backup"
 PROFILE, CALIB_FILE, CONFIG = DIR / "profile.json", DIR / "calibration.json", DIR / "config.json"
 PENDING, NOTICE, DRIVER_FILE, TESTS = DIR / "pending.json", DIR / "notice.json", DIR / "driver.json", DIR / "tests.json"
+# stav registra: w = otlacok posledneho zapisu appky (zmena mimo appky = napr. MPT), run/rt = tabulka v registri
+# pri poslednom uspesnom restarte GPU (s tou ovladac bezi az do restartu PC)
+REGSTATE = DIR / "regstate.json"
 STABLE_SECS = 180                  # po tolkych s bez padu ovladaca sa profil povazuje za stabilny
 VID_Q2, FORMULA_MIN = 25, 4   # pole 590 = napatie zaokruhlene na krok regulatora 6.25 mV, v Q2 (mV*4 -> krok 25)
                               # vzorec plati az ked ho potvrdia >= 4 zachytene body
@@ -161,6 +165,17 @@ STR = {
         "notice_drv": "⚠ Profil sa po prihlásení neuplatnil: zmenil sa ovládač ({old} → {new}).",
         "drv_changed": "⚠ Zmenil sa ovládač ({old} → {new}). Zálohy a odporúčané hodnoty sú z pôvodného – over ich. Úspešné „Použiť“ nový ovládač prijme.",
         "help_cap": "Import z MPT: v MPT nastav napätie GFX, power limit alebo max. takt GFX, daj Write SPPT (bez reštartu) a tu stlač „Načítať z MPT“ – hodnoty sa načítajú do posuvníkov a register sa sám vráti na odporúčané.",
+        "st_fact": "Stav tabuľky: továrenský – v registri nie je soft tabuľka, platí VBIOS ({v}).",
+        "st_rec": "Stav tabuľky: odporúčaná ({v}).",
+        "st_custom": "Stav tabuľky: vlastné hodnoty ({v}).",
+        "st_ext": "⚠ Tabuľka v registri bola zmenená mimo appky (napr. v MPT). Posuvníky ukazujú jej hodnoty.",
+        "st_ext_live": "⚠ Tabuľka v registri sa práve zmenila mimo appky (napr. v MPT): {v}. Posuvníky sú nastavené podľa nej.",
+        "st_temp": "Aktívne sú dočasné hodnoty {v} (do reštartu PC); v registri je odporúčaná tabuľka. Posuvníky ukazujú aktívne hodnoty.",
+        "st_run": "Ovládač zatiaľ beží s {v}. Tabuľku z registra načíta až po reštarte GPU (Použiť) alebo PC.",
+        "st_pend": "Ovládač ju načíta až po reštarte GPU (Použiť) alebo PC – dovtedy beží s predošlými hodnotami.",
+        "st_other": "ℹ Tabuľka má zmeny aj mimo polí, ktoré appka ovláda ({offs}). Použiť / Test ich nahradí odporúčaným základom – ak ich chceš zachovať, nastavuj v MPT.",
+        "st_near": "ℹ Mimo krokov posuvníkov (ukazuje najbližšiu hodnotu): {what}.",
+        "st_bad": "Tabuľku v registri sa nepodarilo prečítať: {e}",
         "k_found": "Kľúč karty: {key}. Zálohy: {dir}", "demo": "   [DEMO – nič sa nezapisuje]",
         "no_admin": "Nespustené ako správca – zápis do registra nepôjde.", "no_gpu": "Karta 5500M sa v registri nenašla.",
         "load_fail": "Načítanie zlyhalo: {e}",
@@ -261,6 +276,17 @@ STR = {
         "notice_drv": "⚠ The profile was not applied at login: the driver changed ({old} → {new}).",
         "drv_changed": "⚠ The driver changed ({old} → {new}). Backups and recommended values come from the old one – check them. A successful \"Apply\" accepts the new driver.",
         "help_cap": "Import from MPT: set GFX voltage, power limit or GFX max clock in MPT, click Write SPPT (no restart) and press \"Import from MPT\" here – the values go to the sliders and the registry is reset to recommended automatically.",
+        "st_fact": "Table state: factory – no soft table in the registry, the VBIOS applies ({v}).",
+        "st_rec": "Table state: recommended ({v}).",
+        "st_custom": "Table state: custom values ({v}).",
+        "st_ext": "⚠ The registry table was changed outside the app (e.g. in MPT). The sliders show its values.",
+        "st_ext_live": "⚠ The registry table just changed outside the app (e.g. in MPT): {v}. The sliders now follow it.",
+        "st_temp": "Temporary values {v} are active (until the PC restarts); the registry holds the recommended table. The sliders show the active values.",
+        "st_run": "The driver still runs {v}. It loads the registry table only after a GPU restart (Apply) or a PC restart.",
+        "st_pend": "The driver loads it only after a GPU restart (Apply) or a PC restart – until then the previous values run.",
+        "st_other": "ℹ The table also changes fields the app does not control ({offs}). Apply / Test replace them with the recommended base – to keep them, tune in MPT.",
+        "st_near": "ℹ Off the slider steps (showing the nearest value): {what}.",
+        "st_bad": "Could not read the registry table: {e}",
         "k_found": "Card key: {key}. Backups: {dir}", "demo": "   [DEMO - nothing is written]",
         "no_admin": "Not running as admin - registry writes will fail.", "no_gpu": "5500M card not found in the registry.",
         "load_fail": "Loading failed: {e}",
@@ -525,6 +551,82 @@ def capture_point(table, base):
     return f["mv"], u16(table, LINK_OFF), f
 
 
+def tsha(t):
+    """Otlacok tabulky; 'none' = v registri nie je soft tabulka (plati VBIOS)."""
+    return "none" if t is None else hashlib.sha256(bytes(t)).hexdigest()[:16]
+
+
+def table_vals(t):
+    """Hodnoty pre posuvniky z tabulky; None = tovarenske (VBIOS). Napatie GFX = strop SMU (pole 590), ak polia
+    238/246/254 nesedia so 590 (VBIOS ma v nich 1050 mV, ale realny strop GFX je 950 mV)."""
+    if t is None:
+        return dict(STOCK_EFF)
+    f = {**read_fields(t), **read_extra(t)}
+    link = u16(t, LINK_OFF)
+    if abs(link - link_round(f["mv"])) > VID_Q2:
+        f["mv"] = min(f["mv"], round(link / 4))
+    return f
+
+
+def vals_text(v):
+    return (f'{v["mv"]} mV / {v["pl"]} W / {v["clk"]} MHz · SoC {v["soc"]} mV / {v["socclk"]} MHz'
+            f' · mem {v["mem"]} MHz')
+
+
+def other_offsets(t, base):
+    """Offsety, v ktorych sa tabulka lisi od zakladu mimo poli, ktore appka nastavuje."""
+    if t is None:
+        return []
+    return [o for o in range(0, TABLE_LEN - 1, 2) if t[o:o + 2] != base[o:o + 2] and o not in ALLOWED_OFFS]
+
+
+def table_state(reg, base, rs, boot):
+    """Stav tabuliek pri starte appky / po navrate do okna.
+    reg = tabulka v registri (None = ziadna), base = odporucany zaklad, rs = regstate.json, boot = cas startu PC.
+    -> {k: st_fact|st_rec|st_custom, ext: zmenena mimo appky, temp: bezia docasne hodnoty pri odporucanom registri,
+        run: hodnoty, s ktorymi ovladac bezi (ak sa lisia od registra), show: hodnoty pre posuvniky, reg: hodnoty
+        v registri, other: offsety mimo appky}"""
+    rs = rs if isinstance(rs, dict) else {}
+    regv = table_vals(reg)
+    k = "st_fact" if reg is None else "st_rec" if reg == base else "st_custom"
+    ext = "w" in rs and rs["w"] != tsha(reg) and k != "st_rec"
+    run = None
+    if "run" in rs and float(rs.get("rt", 0)) > boot:      # GPU restartovane v tomto behu Windowsu
+        run_t = _unpack(rs["run"]) if rs["run"] else None
+        if tsha(run_t) != tsha(reg):
+            run = table_vals(run_t)
+    temp = run is not None and k == "st_rec" and not ext
+    return {"k": k, "ext": ext, "temp": temp, "run": None if temp else run, "show": run if temp else regv,
+            "reg": regv, "other": other_offsets(reg, base)}
+
+
+def note_regstate(**kw):
+    """Zaznam do regstate.json; chyba zapisu nesmie zastavit pracu s registrom."""
+    try:
+        st = read_json(REGSTATE, {})
+        st = st if isinstance(st, dict) else {}
+        st.update(kw)
+        write_json(REGSTATE, st)
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def note_running():
+    """Po uspesnom restarte GPU: ovladac nacital tabulku, ktora je prave v registri."""
+    try:
+        key = find_gpu_key()
+        if key is None:
+            return
+        try:
+            t = read_table(key)
+        except FileNotFoundError:
+            t = None
+        note_regstate(run=None if t is None else base64.b64encode(zlib.compress(bytes(t), 9)).decode(),
+                      rt=time.time())
+    except Exception:  # noqa: BLE001
+        pass
+
+
 def evaluate_test(samples, pl, clk):
     """Suhrn testu stability zo zivych hodnot. loaded: True/False, None = neda sa overit (ziadne data)."""
     def stat(k, f):
@@ -620,19 +722,21 @@ def read_table(key):
 def write_table(key, data):
     if DEMO:
         _demo_reg["t"] = bytes(data)
-        return
-    import winreg
-    with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, f"{CLASS}\\{key}", 0, winreg.KEY_SET_VALUE) as k:
-        winreg.SetValueEx(k, VALUE, 0, winreg.REG_BINARY, bytes(data))
+    else:
+        import winreg
+        with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, f"{CLASS}\\{key}", 0, winreg.KEY_SET_VALUE) as k:
+            winreg.SetValueEx(k, VALUE, 0, winreg.REG_BINARY, bytes(data))
+    note_regstate(w=tsha(data))
 
 
 def delete_table(key):
     if DEMO:
         _demo_reg["t"] = None
-        return
-    import winreg
-    with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, f"{CLASS}\\{key}", 0, winreg.KEY_SET_VALUE) as k:
-        winreg.DeleteValue(k, VALUE)
+    else:
+        import winreg
+        with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, f"{CLASS}\\{key}", 0, winreg.KEY_SET_VALUE) as k:
+            winreg.DeleteValue(k, VALUE)
+    note_regstate(w=tsha(None))
 
 
 # Appka bezi bez konzoly (pythonw / .exe --noconsole): bez CREATE_NO_WINDOW by kazdy prikaz otvoril modre okno
@@ -652,11 +756,14 @@ def ps(cmd):
 def restart_gpu():
     if DEMO:
         time.sleep(0.6)
+        note_running()
         return True, ""
     # restartuje sa len pritomny Radeon v stave OK - vypnuty Radeon (t2-gmux rezim iGPU) sa nesmie zapnut
     code, out = ps("$d = Get-PnpDevice -Class Display -PresentOnly | Where-Object { $_.FriendlyName -match '5500M' } "
                    "| Select-Object -First 1; if (-not $d) { exit 2 }; if ($d.Status -ne 'OK') { exit 3 }; "
                    "pnputil /restart-device $d.InstanceId")
+    if code == 0:
+        note_running()
     return code == 0, out
 
 
@@ -2362,6 +2469,64 @@ def run_gui():
     mkbtn(5, "b_folder", open_dir, fg_color=CARD2, hover_color=ACC_D)   # priecinok je dostupny vzdy
     texts.append(refresh_buttons)
 
+    seen = {"sha": None, "t": 0.0}
+
+    def sync_table(startup=False):
+        """Posuvniky podla skutocneho stavu tabuliek (register + s cim bezi ovladac). Pri starte vzdy; po navrate
+        do okna len ak sa register zmenil mimo appky (napr. zapis v MPT pocas behu appky)."""
+        if no_card or (not startup and (state["busy"] or test["run"])):
+            return
+        try:
+            try:
+                reg = read_table(key)
+            except FileNotFoundError:
+                reg = None
+            sh = tsha(reg)
+            if not startup and sh == seen["sha"]:
+                return
+            rs = read_json(REGSTATE, {})
+            seen["sha"] = sh
+            if not startup and isinstance(rs, dict) and rs.get("w") == sh:
+                return                                   # zapisala to appka (alebo agent) - nic nove
+            st = table_state(reg, load_base(key), rs, boot_time())
+        except Exception as e:  # noqa: BLE001
+            if startup:
+                say(tr("st_bad", e=e))
+            return
+        near = []
+        for k_, v_ in st["show"].items():
+            vals = gauges[k_].get_vals()
+            nv = min(vals, key=lambda a: abs(a - v_))
+            if nv != v_:
+                near.append(f"{v_} → {nv}")
+            gauges[k_].set(nv, True)
+        for g in gauges.values():
+            g.draw()
+        log(f"stav tabulky: {st['k']} ext={st['ext']} temp={st['temp']} reg={st['reg']} run={st['run']}")
+        if startup or not st["ext"]:
+            say(tr(st["k"], v=vals_text(st["reg"])))
+            if st["ext"]:
+                say(tr("st_ext"))
+        else:
+            say(tr("st_ext_live", v=vals_text(st["reg"])))
+        if st["temp"]:
+            say(tr("st_temp", v=vals_text(st["show"])))
+        if st["run"] is not None:
+            say(tr("st_run", v=vals_text(st["run"])))
+        elif not startup and st["ext"]:
+            say(tr("st_pend"))              # MPT zapisuje bez restartu GPU
+        if st["other"]:
+            o = st["other"]
+            say(tr("st_other", offs=", ".join(map(str, o[:8])) + (" …" if len(o) > 8 else "")))
+        if near:
+            say(tr("st_near", what=", ".join(near)))
+
+    def on_focus(e=None):
+        if time.time() - seen["t"] < 1.5:
+            return
+        seen["t"] = time.time()
+        sync_table()
+
     def pump():
         try:
             while True:
@@ -2471,6 +2636,8 @@ def run_gui():
         ch = driver_change(key)
         if ch:
             say(tr("drv_changed", old=ch[0], new=ch[1]))
+        sync_table(startup=True)
+        app.bind("<FocusIn>", on_focus, "+")
     nt = read_json(NOTICE)
     if isinstance(nt, dict) and nt.get("k") in STR["sk"]:
         p = nt.get("p")

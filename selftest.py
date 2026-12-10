@@ -147,7 +147,7 @@ from pathlib import Path  # noqa: E402
 tmp = Path(tempfile.mkdtemp())
 for n, f in (("DIR", ""), ("PROFILE", "profile.json"), ("CALIB_FILE", "calibration.json"), ("CONFIG", "config.json"),
              ("PENDING", "pending.json"), ("NOTICE", "notice.json"), ("DRIVER_FILE", "driver.json"),
-             ("TESTS", "tests.json")):
+             ("TESTS", "tests.json"), ("REGSTATE", "regstate.json")):
     setattr(g, n, tmp / f if f else tmp)
 g.STABLE_SECS = 100
 g.time.sleep = lambda s: None
@@ -163,6 +163,51 @@ assert g.profile_for({**pr, "battery": None}, "battery") == ("ac", AC)
 assert g.profile_for({"ac": None, "battery": None, "auto": False}, "ac") == (None, None)
 g.save_profiles(pr)
 assert g.load_profiles() == pr
+
+# stav tabuliek pri starte / po navrate do okna (zmena v MPT mimo appky)
+stock_t = g._unpack(g.STOCK_B64)
+REC6 = {"mv": 810, "pl": 45, "clk": 1400, "soc": 800, "socclk": 900, "mem": 736}
+assert g.table_vals(None) == g.STOCK_EFF and g.table_vals(base) == REC6
+assert g.table_vals(stock_t) == g.STOCK_EFF                                       # VBIOS 1050 v 238.. -> strop SMU 950
+assert g.other_offsets(base, base) == [] and g.other_offsets(None, base) == [] and g.other_offsets(stock_t, base)
+mine = g.apply_fields(base, 785, 40, 1300, cal)
+mpt = g.apply_fields(base, 800, 35, 1350, {**cal, 800: 3200}, 775, 850, 750)                    # "zapisane v MPT"
+b64 = lambda t: g.base64.b64encode(g.zlib.compress(t)).decode()                   # noqa: E731
+st = g.table_state(None, base, {}, 0)
+assert (st["k"], st["ext"], st["temp"], st["run"], st["show"]) == ("st_fact", False, False, None, g.STOCK_EFF)
+st = g.table_state(base, base, {"w": g.tsha(base)}, 0)
+assert (st["k"], st["ext"], st["show"]) == ("st_rec", False, REC6)
+st = g.table_state(mine, base, {"w": g.tsha(mine)}, 0)
+assert (st["k"], st["ext"], st["show"]["mv"], st["show"]["pl"]) == ("st_custom", False, 785, 40)
+st = g.table_state(mpt, base, {"w": g.tsha(base)}, 0)                              # MPT po appke -> ext
+assert st["ext"] and st["show"] == {"mv": 800, "pl": 35, "clk": 1350, "soc": 775, "socclk": 850, "mem": 750}
+assert g.table_state(mpt, base, {}, 0)["ext"] is False                            # bez zaznamu (prvy start verzie)
+assert g.table_state(None, base, {"w": g.tsha(base)}, 0)["ext"]                    # MPT "Delete SPPT"
+rs = {"w": g.tsha(base), "run": b64(mine), "rt": 500.0}
+st = g.table_state(base, base, rs, 100.0)                                         # docasne hodnoty bezia
+assert st["temp"] and st["run"] is None and st["show"]["mv"] == 785 and st["reg"] == REC6
+st = g.table_state(base, base, rs, 600.0)                                         # medzitym restart PC
+assert not st["temp"] and st["show"] == REC6
+st = g.table_state(mpt, base, rs, 100.0)                                          # MPT zapis pocas behu
+assert st["ext"] and not st["temp"] and st["run"]["mv"] == 785 and st["show"]["mv"] == 800
+st = g.table_state(base, base, {"w": g.tsha(base), "run": None, "rt": 500.0}, 100.0)   # bezi VBIOS, v registri odp.
+assert st["temp"] and st["show"] == g.STOCK_EFF
+# zaznam robia samotne zapisy a restart GPU (demo register)
+g._demo_reg["t"] = base
+g.apply_live("0000", base, mine, True)                                            # docasne: register spat na zaklad
+rs = g.read_json(g.REGSTATE)
+assert rs["w"] == g.tsha(base) and g._unpack(rs["run"]) == mine
+st = g.table_state(g.read_table("0000"), base, rs, g.boot_time())
+assert st["temp"] and st["show"]["mv"] == 785
+g._demo_reg["t"] = mpt                                                            # MPT zapise priamo do registra
+st = g.table_state(g.read_table("0000"), base, g.read_json(g.REGSTATE), g.boot_time())
+assert st["ext"] and st["show"]["pl"] == 35 and st["run"]["pl"] == 40
+g.delete_table("0000")
+assert g.read_json(g.REGSTATE)["w"] == "none"
+g.restart_gpu()
+assert g.read_json(g.REGSTATE)["run"] is None
+assert "810 mV / 45 W / 1400 MHz" in g.vals_text(REC6)
+g._demo_reg["t"] = None
 
 # rezim grafiky (t2-gmux)
 assert g.classify_display([("OK", "AMD Radeon Pro 5500M")]) == "dgpu"
